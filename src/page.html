@@ -20,15 +20,16 @@
 
 <div id="progress" class="progress" hidden>
   <div class="bar" aria-hidden="true"><span id="progress-fill"></span></div>
-  <p id="progress-text" class="progress-text"></p>
+  <p id="progress-text" class="progress-text" role="status"></p>
 </div>
 
-<section id="link-confirm" class="card view" hidden aria-labelledby="h-link">
-  <h2 id="h-link">You opened a check message</h2>
-  <p>Use it in this check?</p>
+<section id="view-link" class="card view" hidden aria-labelledby="h-link">
+  <h2 id="h-link" tabindex="-1"></h2>
+  <p id="link-text"></p>
   <div class="row">
-    <button id="link-use" type="button">Yes, open it</button>
-    <button id="link-dismiss" type="button" class="secondary">No</button>
+    <button id="link-use" type="button">Open it</button>
+    <button id="link-copy" type="button" hidden>Copy the message</button>
+    <button id="link-dismiss" type="button" class="secondary">Not now</button>
   </div>
 </section>
 
@@ -37,8 +38,9 @@
   <p class="lead">Find out without revealing it. You both learn only <strong>Same</strong> or <strong>Different</strong>.</p>
   <div class="choices">
     <button id="go-start" type="button" class="big">Start a check<span>I will send the invite</span></button>
-    <button id="go-receive" type="button" class="big alt">I have received a check<span>Someone sent me an invite</span></button>
+    <button id="go-receive" type="button" class="big alt">I've received a check<span>Someone sent me an invite</span></button>
   </div>
+  <p id="home-error" class="error" role="alert" hidden></p>
 </section>
 
 <section id="view-entry" class="card view" hidden aria-labelledby="h-entry">
@@ -46,7 +48,7 @@
   <h2 id="h-entry">Which buyer?</h2>
   <div id="entry-domain">
     <label for="domain">The buyer's website</label>
-    <input id="domain" autocomplete="off" spellcheck="false" placeholder="example.com" inputmode="url">
+    <input id="domain" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="example.com" inputmode="url">
     <p class="hint">Their own website, like example.com. Not a page on a social network, marketplace or webmail.</p>
   </div>
   <div id="entry-fields" hidden>
@@ -78,7 +80,7 @@
       <button id="codes-match" type="button" class="secondary">Our codes match</button>
       <button id="codes-differ" type="button" class="secondary">Our codes are different</button>
     </div>
-    <p id="codes-ok" class="ok-text center" hidden>Good. The result is genuine.</p>
+    <p id="codes-ok" class="ok-text center" role="status" hidden>Good. The result is genuine.</p>
     <p id="codes-warn" class="warn center" role="alert" hidden>Something went wrong. Do not trust this result.</p>
   </div>
 </section>
@@ -86,18 +88,21 @@
 <section id="view-send" class="card view" hidden aria-labelledby="h-send">
   <h2 id="h-send"></h2>
   <p id="send-instruction"></p>
-  <label for="out-msg" class="sr-only">Message to send</label>
-  <textarea id="out-msg" rows="3" readonly spellcheck="false"></textarea>
   <div class="sendpanel">
     <button id="out-copy" type="button" class="primary-wide">Copy</button>
-    <div class="options">
+    <div class="options" role="group" aria-label="Other ways to send it">
       <button id="out-share" type="button" class="secondary" hidden>Share</button>
       <button id="out-email" type="button" class="secondary">Email</button>
-      <button id="out-link" type="button" class="secondary" hidden>Copy as link</button>
-      <button id="out-qr" type="button" class="secondary" aria-expanded="false">QR code</button>
-      <button id="out-file" type="button" class="secondary">Download file</button>
+      <button id="out-link" type="button" class="secondary">Copy link</button>
+      <button id="out-qr" type="button" class="secondary" aria-expanded="false" aria-controls="out-qr-box">QR code</button>
+      <button id="out-file" type="button" class="secondary">Save as file</button>
     </div>
-    <div id="out-qr-box" class="qrbox" hidden><svg id="out-qr-svg" role="img" aria-label="QR code of the message"></svg><p class="hint">Scan it with the other person's phone camera, then paste.</p></div>
+    <div id="out-qr-box" class="qrbox" hidden><svg id="out-qr-svg" role="img" aria-label="QR code of the message"></svg><p class="hint">They point their phone camera at it, or press "Scan a QR code" on their page.</p></div>
+    <details id="out-raw" class="raw">
+      <summary>Show the message</summary>
+      <label for="out-msg" class="sr-only">Message to send</label>
+      <textarea id="out-msg" rows="5" readonly spellcheck="false"></textarea>
+    </details>
   </div>
 </section>
 
@@ -105,21 +110,28 @@
   <h2 id="in-label"></h2>
   <p id="in-hint" class="hint"></p>
   <div id="drop" class="drop">
-    <textarea id="in-msg" rows="4" spellcheck="false" aria-describedby="in-hint" placeholder="Paste their message here"></textarea>
+    <label for="in-msg" class="sr-only">Their message</label>
+    <textarea id="in-msg" rows="4" spellcheck="false" autocapitalize="none" aria-describedby="in-hint" placeholder="Paste their message or link here"></textarea>
   </div>
-  <div class="options">
-    <button id="in-clipboard" type="button" class="secondary">Paste from clipboard</button>
+  <div class="options" role="group" aria-label="Other ways to bring it in">
+    <button id="in-clipboard" type="button" class="secondary">Paste</button>
+    <button id="in-scan" type="button" class="secondary" aria-expanded="false" aria-controls="scan-box">Scan a QR code</button>
+    <label class="button secondary" for="in-photo">QR code from a photo</label>
+    <input id="in-photo" type="file" accept="image/*" class="sr-only">
     <label class="button secondary" for="in-file">Open a file</label>
-    <input id="in-file" type="file" accept=".txt,.dcm,text/plain" class="sr-only">
-    <label id="in-scan-label" class="button secondary" for="in-scan" hidden>Scan a QR code</label>
-    <input id="in-scan" type="file" accept="image/*" capture="environment" class="sr-only">
+    <input id="in-file" type="file" accept=".txt,text/plain,image/*" class="sr-only">
+  </div>
+  <div id="scan-box" class="scanbox" hidden>
+    <div id="scan-view" class="scanview"></div>
+    <p id="scan-hint" class="hint" role="status">Hold the QR code in front of the camera.</p>
+    <button id="scan-stop" type="button" class="secondary">Stop the camera</button>
   </div>
   <div id="in-error-box" class="errorbox" role="alert" hidden>
     <p id="in-error"></p>
     <button id="in-error-action" type="button"></button>
   </div>
   <button id="in-submit" type="button">Continue</button>
-  <p class="hint small">Tip: Ctrl or Cmd + Enter also continues. You can drop a file here too.</p>
+  <p class="hint small">You can also drop a file or a photo of the QR code anywhere on this page.</p>
 </section>
 
 <section id="view-done" class="card view" hidden aria-labelledby="h-done">
@@ -135,20 +147,25 @@
   <summary>Details</summary>
   <div class="details-body">
     <p>Each check compares one entry on each side with Themis Secure Comparator. Neither side learns the other's entry. Only Same or Different comes out. Nothing leaves this page except the messages you choose to send.</p>
-    <p><strong>Messages.</strong> Each message carries one step of the comparison. The first two also carry each side's sealed fingerprint (a code that proves later what you entered, without showing it). The deal reference is random and bound into every message.</p>
-    <p><strong>Sharing.</strong> Copy, Share, Email, link, QR code and file all hand the same text to an app you choose. The page sends nothing itself. A link carries the message after a "#", which browsers never send to a server, and it never holds the buyer. Link previews in chat apps fetch the page without that part.</p>
+    <p><strong>Messages.</strong> A check is four messages, two each way. The page reads the step from each message, so you never choose which one you are pasting. The first two also carry each side's sealed fingerprint (a code that proves later what you entered, without showing it). The check name is random and bound into every message.</p>
+    <p><strong>Sharing.</strong> Copy, Share, Email, link, QR code and file all hand the same message to an app you choose. The page sends nothing itself. A link carries the message after a "#", which browsers never send to a server; the page reads it and takes it out of the address bar at once. No message ever holds the buyer.</p>
+    <p><strong>Camera.</strong> "Scan a QR code" uses the camera only while it is open, reads the picture on this device, and keeps none of it. A photo you choose is read the same way.</p>
     <p><strong>Check code.</strong> A short code made from all four messages. If you both see the same code, nobody changed or intercepted the messages.</p>
     <p><strong>Limits.</strong> Anyone can start a new check, and each check needs the other person live, so guesses cannot be tested alone. A new check always arrives as a new invite. Each check can run once, plus one try again. This browser keeps count (never your entry).</p>
     <dl class="facts">
       <dt>Check</dt><dd id="d-ref">none yet</dd>
+      <dt>Step</dt><dd id="d-step">none yet</dd>
+      <dt>Tries used</dt><dd id="d-runs">none yet</dd>
       <dt>Your fingerprint</dt><dd><code id="my-commit">none yet</code></dd>
       <dt>Their fingerprint</dt><dd><code id="their-commit">none yet</code></dd>
+      <dt>Version</dt><dd>DealCleared Match {{VERSION}}, Themis Secure Comparator (wasm-themis {{THEMIS_VERSION}}, Apache-2.0, Cossack Labs), QR reader jsQR {{JSQR_VERSION}} (Apache-2.0)</dd>
+      <dt>WebAssembly SHA-256</dt><dd><code>{{THEMIS_WASM_SHA256}}</code></dd>
     </dl>
     <div class="row">
       <button id="opening-download" type="button" class="secondary" disabled>Download my proof file (private)</button>
       <button id="record-download" type="button" class="secondary" disabled>Download a record</button>
     </div>
-    <p class="hint">The proof file holds your entry: keep it private. The record holds the reference, both fingerprints, the result and the code, so it is safe to share.</p>
+    <p class="hint">The proof file holds your entry: keep it private. The record holds the check name, both fingerprints, the result and the code, so it is safe to share.</p>
     <h3>Compare choices from a list</h3>
     <label class="choice"><input type="checkbox" id="use-list"> Instead of a website, compare choices from a list we both use</label>
     <p class="hint">List: <strong id="schema-title"></strong>, fingerprint <code id="schema-fp"></code>.</p>
@@ -171,7 +188,7 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <footer>
-  <p class="small">DealCleared Match {{VERSION}} · Works offline, no server · Themis Secure Comparator (wasm-themis {{THEMIS_VERSION}}, Apache-2.0, Cossack Labs) · WebAssembly SHA-256 {{THEMIS_WASM_SHA256}}</p>
+  <p class="small">Works offline. No server. Nothing you type leaves this page.</p>
 </footer>
 </main>
 <script type="application/octet-stream" id="libthemis-wasm">{{WASM_B64}}</script>

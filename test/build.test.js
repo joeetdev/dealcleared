@@ -10,8 +10,8 @@ const { build, sumsFor, mcpCoreFiles, OUTS } = require('../scripts/build.js');
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const read = (p) => fs.readFileSync(path.join(ROOT, p));
 
-test('every vendored file (Themis and the font) matches its pinned SHA-256', () => {
-  for (const [sums, dir, n] of [['vendor/wasm-themis-0.15.0.sha256', 'vendor/wasm-themis-0.15.0', 7], ['vendor/source-sans-3.052R.sha256', 'vendor/source-sans-3.052R', 2], ['vendor/geist-1.9.2.sha256', 'vendor/geist-1.9.2', 2]]) {
+test('every vendored file (Themis, the QR reader and the fonts) matches its pinned SHA-256', () => {
+  for (const [sums, dir, n] of [['vendor/wasm-themis-0.15.0.sha256', 'vendor/wasm-themis-0.15.0', 7], ['vendor/source-sans-3.052R.sha256', 'vendor/source-sans-3.052R', 2], ['vendor/geist-1.9.2.sha256', 'vendor/geist-1.9.2', 2], ['vendor/jsqr-1.4.0.sha256', 'vendor/jsqr-1.4.0', 2]]) {
     const lines = read(sums).toString().trim().split('\n');
     assert.strictEqual(lines.length, n, sums);
     for (const l of lines) {
@@ -32,6 +32,24 @@ test('the pinned version and hashes are recorded consistently', () => {
   const readme = read('README.md').toString();
   assert.ok(readme.includes(THEMIS_WASM_SHA256), 'README must state the wasm hash');
   assert.ok(readme.includes('0.15.0'));
+  // The QR reader (jsQR 1.4.0): pinned like Themis, recorded in vendor/README.md and NOTICE, and the
+  // release files hold exactly the pinned file.
+  const jsqr = read('vendor/jsqr-1.4.0/jsQR.js');
+  assert.strictEqual(sha(jsqr), 'bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859');
+  assert.ok(vendorDoc.includes('https://registry.npmjs.org/jsqr/-/jsqr-1.4.0.tgz'));
+  assert.ok(vendorDoc.includes('b5299b37917a1fe7a8cab9dd5cc6b8accf82663add80abe5bf7761a921cc6602'));
+  assert.ok(vendorDoc.includes(sha(jsqr)));
+  assert.match(read('NOTICE').toString(), /jsQR[\s\S]*version 1\.4\.0[\s\S]*Apache License, Version 2\.0/);
+  assert.match(read('vendor/jsqr-1.4.0/LICENSE').toString(), /Apache License\s+Version 2\.0/);
+  // The development copy the tests decode with is the same published package.
+  assert.strictEqual(Buffer.compare(jsqr, read('node_modules/jsqr/dist/jsQR.js')), 0);
+  const { JSQR_VERSION } = require('../scripts/build.js');
+  assert.strictEqual(JSQR_VERSION, '1.4.0');
+  for (const f of OUTS) {
+    const page = read(f).toString('utf8');
+    assert.strictEqual(page.split(jsqr.toString('utf8')).length, 2, `${f} holds the pinned jsQR exactly once`);
+    assert.ok(page.includes('QR reader jsQR 1.4.0 (Apache-2.0)'));
+  }
 });
 
 test('rebuilding gives byte-identical release files', () => {

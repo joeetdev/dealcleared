@@ -21,6 +21,7 @@ main { max-width: 680px; margin: 0 auto; padding: 16px 20px 56px; }
 h1 { font-size: 2.3rem; line-height: 1.1; margin: 0 0 10px; letter-spacing: -0.02em; color: var(--ink); font-weight: 650; }
 h2 { font-size: 1.35rem; line-height: 1.25; margin: 0 0 10px; letter-spacing: -0.02em; color: var(--ink); font-weight: 650; }
 h3 { font-size: 1.05rem; margin: 22px 0 6px; color: var(--ink); }
+h2:focus { outline: none; }
 .lead { margin: 0 0 22px; color: var(--muted); font-size: 1.08rem; }
 .card {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
@@ -41,7 +42,7 @@ input:not([type]) { font-size: 1.15rem; }
 input[type="file"] { max-width: 100%; font: inherit; color: var(--text); }
 ::placeholder { color: var(--muted); opacity: 1; }
 textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; line-height: 1.45; resize: vertical; word-break: break-all; }
-#out-msg { color: var(--muted); background: var(--code-bg); border-color: var(--line); }
+#out-msg { color: var(--muted); background: var(--code-bg); border-color: var(--line); margin-top: 8px; }
 input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible, label.button:focus-within {
   outline: 3px solid var(--focus); outline-offset: 2px;
 }
@@ -57,7 +58,7 @@ button.secondary:hover:not(:disabled), .button.secondary:hover { background: var
 button.link { background: transparent; border: 0; color: var(--muted); margin: 0; min-height: 40px; padding: 6px 10px; font-weight: 500; }
 button.link:hover:not(:disabled) { background: var(--tint); color: var(--ink); transform: none; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
-button.done { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
+button.done { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-bg); }
 .row { display: flex; flex-wrap: wrap; gap: 10px; }
 .row button { margin-top: 14px; }
 .center { text-align: center; justify-content: center; }
@@ -71,7 +72,12 @@ button.big.alt:hover:not(:disabled) { background: var(--tint); border-color: var
 .options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .options button, .options .button { margin-top: 8px; padding: 9px 14px; min-height: 44px; font-size: 0.95rem; }
 .qrbox { margin-top: 14px; text-align: center; }
-.qrbox svg { width: min(100%, 320px); height: auto; border-radius: 8px; }
+.qrbox svg { width: min(100%, 360px); height: auto; border-radius: 8px; }
+.raw { margin-top: 14px; }
+.raw summary { font-weight: 500; font-size: 0.93rem; color: var(--muted); }
+.scanbox { margin-top: 14px; text-align: center; }
+.scanview video { display: block; width: min(100%, 420px); max-height: 60vh; margin: 0 auto; border-radius: var(--radius); background: var(--ink); }
+.scanbox button { margin-top: 10px; }
 /* A QR code is always black on white, whatever the theme or scheme: cameras read that best. */
 .qr-bg { fill: white; }
 .qr-fg { fill: black; }
@@ -80,11 +86,11 @@ button.big.alt:hover:not(:disabled) { background: var(--tint); border-color: var
 .hint { color: var(--muted); font-size: 0.93rem; margin: 6px 0 0; }
 .small { font-size: 0.82rem; color: var(--muted); overflow-wrap: anywhere; }
 .error { color: var(--error); font-weight: 600; }
-.errorbox { margin-top: 14px; padding: 14px 16px; border-radius: var(--radius); background: var(--bad-bg); color: var(--bad); border: 1px solid var(--line); }
+.errorbox { margin-top: 14px; padding: 14px 16px; border-radius: var(--radius); background: var(--panel); color: var(--error); border: 2px solid var(--error); }
 .errorbox p { margin: 0; font-weight: 600; }
 .errorbox button { margin-top: 10px; }
 .status { font-size: 0.9rem; color: var(--muted); margin: 0 0 6px; }
-.status.ok { color: var(--ok); }
+.status.ok { color: var(--muted); }
 .status.bad { color: var(--error); font-weight: 600; }
 .progress { margin: 8px 0 4px; }
 .bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
@@ -101,8 +107,8 @@ code { background: var(--code-bg); color: var(--text); padding: 1px 6px; border-
 .codebox { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); text-align: center; }
 .codebox p { margin: 0; }
 .code strong { display: inline-block; margin: 8px 0 2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.7rem; letter-spacing: 0.08em; color: var(--ink); white-space: nowrap; }
-.ok-text { color: var(--ok); font-weight: 600; margin-top: 10px !important; }
-details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+.ok-text { color: var(--accent-ink); font-weight: 700; margin-top: 10px !important; }
+details summary { cursor: pointer; font-weight: 600; color: var(--ink); min-height: 32px; }
 .details-body { font-size: 0.95rem; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 12px 0; }
 .facts dt { color: var(--muted); }
@@ -112,6 +118,7 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
   background: var(--ink); color: var(--panel); padding: 12px 18px; border-radius: var(--radius); box-shadow: var(--shadow);
   font-weight: 600; z-index: 10;
 }
+.toast.top { bottom: auto; top: 12px; }
 .toast.in { animation: toast 220ms ease-out both; }
 @keyframes toast { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 footer { margin-top: 28px; }

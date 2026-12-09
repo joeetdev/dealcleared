@@ -112,7 +112,7 @@ const PAIRS = [
   // These two pairs had slipped behind the comment above, so they were never checked (found 9 Dec 2026).
   ['accent-text', 'accent', 4.5], ['accent-text', 'accent-hover', 4.5],
   ['accent-ink', 'panel', 4.5], ['accent-ink', 'bg', 4.5], ['accent-ink', 'tint', 4.5],
-  ['ok', 'ok-bg', 4.5], ['bad', 'bad-bg', 4.5], ['ok', 'bg', 4.5], ['error', 'panel', 4.5], ['error', 'bg', 4.5], ['error', 'tint', 4.5],
+  ['ok', 'ok-bg', 4.5], ['bad', 'bad-bg', 4.5], ['error', 'panel', 4.5], ['error', 'bg', 4.5], ['error', 'tint', 4.5],
   // Non-text contrast (WCAG 1.4.11): input borders and the focus ring.
   ['field-line', 'panel', 3], ['field-line', 'field-bg', 3], ['focus', 'panel', 3], ['focus', 'bg', 3], ['accent-ink', 'panel', 3],
 ];

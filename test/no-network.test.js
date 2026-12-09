@@ -89,8 +89,8 @@ test('our own code uses no network API', () => {
 
 /**
  * The only addresses our code may contain, each named with its reason. Neither is ever loaded:
- *  - the "Share as link" address, which the page only puts on the clipboard (the message rides after
- *    "#", which browsers never send to a server);
+ *  - the share link's address, which the page only puts on the clipboard and into a QR code (the
+ *    message rides after "#", which browsers never send to a server);
  *  - the SVG namespace, an identifier for document.createElementNS that is never fetched.
  */
 const ALLOWED_URLS = { 'src/ui.js': ['https://dealcleared.com', 'http://www.w3.org'] };
@@ -121,6 +121,13 @@ test('the vendored Themis loader has exactly the known, unreachable network code
     },
     { fetch: 2, xhr: 8, websocket: 8, beacon: 0, eventsource: 0, eval: 0, newFunction: 0 }
   );
+  // The vendored QR reader is pure arithmetic on pixels: no network API of any kind, no eval.
+  const q = readText('vendor/jsqr-1.4.0/jsQR.js');
+  for (const re of FORBIDDEN) assert.ok(!re.test(q), `jsQR.js matches ${re}`);
+  assert.ok(!/\beval\(|new Function\b|\bdocument\b|\bnavigator\b|\blocalStorage\b|setTimeout|require\(/.test(q), 'jsQR.js touches nothing outside itself');
+  // Its one address is in a comment (a reference for a line-drawing method) and is never loaded.
+  assert.deepStrictEqual(externalUrls(q), ['http://en.wikipedia.org']);
+  assert.match(q, /^\/\/ Uses a variant of http:\/\/en\.wikipedia\.org\/wiki\/Bresenham's_line_algorithm$/m);
   for (const f of ['context.js', 'utils.js', 'themis_error.js', 'secure_comparator.js']) {
     const t = readText('vendor/wasm-themis-0.15.0/' + f);
     for (const re of FORBIDDEN.slice(0, 11)) assert.ok(!re.test(t), `${f} matches ${re}`);
@@ -210,7 +217,7 @@ function trappedSandbox() {
     RTCPeerConnection: trap('RTCPeerConnection'),
     Worker: trap('Worker'),
     importScripts: undefined,
-    navigator: { sendBeacon: trap('sendBeacon'), userAgent: 'dealcleared-match-test' },
+    navigator: { sendBeacon: trap('sendBeacon'), userAgent: 'dealcleared-match-test', mediaDevices: { getUserMedia: trap('getUserMedia') }, share: trap('share') },
     localStorage: undefined,
   };
   sandbox.window = sandbox; // look like a browser window to the Emscripten loader
@@ -249,6 +256,9 @@ async function runReleasedPage(file) {
   assert.strictEqual(parsed.step, 1);
   assert.strictEqual(parsed.commitment.commitment, cm.commitment);
   A2._destroy();
+  const link = 'https://dealcleared.com/match#m=' + bm.core.messageToFragment(msg);
+  assert.strictEqual((await bm.core.parseIncoming(link)).block, parsed.block);
+  assert.ok(bm.qr.encodeQr(link).size > 21);
   assert.ok(bm.qr.encodeQr(msg).size > 21);
   const c = await bm.core.createCommitment('NET-001', 'domain:example.com');
   const v = await bm.core.verifyOpening(c.line, bm.core.formatOpening(c));
