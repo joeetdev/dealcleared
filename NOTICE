@@ -1,0 +1,17 @@
+blindmatch
+Copyright 2026 The blindmatch authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by Cossack Labs Limited:
+
+  Themis (https://github.com/cossacklabs/themis), distributed as the npm
+  package wasm-themis, version 0.15.0. Copyright 2019 (c) Cossack Labs Limited.
+  Licensed under the Apache License, Version 2.0.
+  The unmodified files are in vendor/wasm-themis-0.15.0/ together with their
+  licence (vendor/wasm-themis-0.15.0/LICENSE). See vendor/README.md for the
+  source URL and SHA-256 checksums.
+
+Themis Secure Comparator performs the comparison in blindmatch. It is a
+zero-knowledge protocol based on the Socialist Millionaire Protocol, using
+Ed25519. blindmatch does not implement any cryptography of its own.
