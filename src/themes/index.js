@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * Theme layer. A theme may set only: colour tokens (CSS custom properties) for a light and an

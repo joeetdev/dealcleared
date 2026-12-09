@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 'use strict';
 /**
  * DealCleared Match local MCP server (stdio). Run it on your own machine, for example:

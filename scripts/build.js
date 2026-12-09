@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 'use strict';
 /**
  * Reproducible build of the single-file release pages, one per theme:
@@ -55,8 +56,11 @@ const MODULES = [
   `${VENDOR_DIR}/secure_comparator.js`,
 ];
 
+/** @type {(p: string) => Buffer} */
 const read = (p) => fs.readFileSync(path.join(ROOT, p));
+/** @type {(buf: Uint8Array) => string} */
 const sha256hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+/** @type {(str: string) => string} */
 const sha256b64 = (str) => crypto.createHash('sha256').update(Buffer.from(str, 'utf8')).digest('base64');
 
 /**
@@ -243,9 +247,12 @@ function sumsFor(pages) {
   return pages.map((p) => `${p.sha256}  ${p.out}\n`).join('');
 }
 
-/** The MCP package's copy of the core: [destination, bytes] pairs. */
+/**
+ * The MCP package's copy of the core: [destination, bytes] pairs.
+ * @returns {[string, Buffer][]}
+ */
 function mcpCoreFiles() {
-  return MCP_CORE_FILES.map((f) => [`${MCP_CORE_DIR}/${f}`, read(f)]);
+  return MCP_CORE_FILES.map((f) => /** @type {[string, Buffer]} */ ([`${MCP_CORE_DIR}/${f}`, read(f)]));
 }
 
 if (require.main === module) {

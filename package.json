@@ -12,6 +12,15 @@
     "build": "node scripts/build.js",
     "verify": "node scripts/build.js --check",
     "test": "node test/run.js",
-    "test:browser": "node test/browser/e2e.js"
+    "test:browser": "node test/browser/e2e.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint --max-warnings 0 ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.7",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "typescript": "5.9.3"
   }
 }

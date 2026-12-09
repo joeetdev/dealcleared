@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": true,
+    "noImplicitAny": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": false,
+    "target": "es2022",
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "types": ["node"],
+    "skipLibCheck": true,
+    "useUnknownInCatchVariables": false,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src/**/*.js",
+    "scripts/**/*.js",
+    "packages/mcp-local/bin/*.js",
+    "packages/mcp-local/lib/*.js",
+    "test/**/*.js"
+  ],
+  "exclude": ["node_modules", "vendor", "packages/mcp-local/core/vendor"]
+}

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * Browser user interface. All state lives in memory in this page. Only the run counter
@@ -8,33 +9,75 @@ const core = require('./core.js');
 const { loadThemis, THEMIS_VERSION } = require('./themis.js');
 const { ManualTransport, runOverTransport } = require('./transport.js');
 
+/**
+ * @typedef {import('./core.js').Role} Role
+ * @typedef {{
+ *   dealRef: string,
+ *   role: Role,
+ *   mode: string,
+ *   schema: import('./core.js').Schema,
+ *   canonical: string|null,
+ *   readback: string,
+ *   readbackNote: string,
+ *   checkCode: string|null,
+ *   commitment: import('./core.js').Commitment|null,
+ *   theirCommitment: string|null,
+ *   session: import('./core.js').Session|null,
+ *   transport: ManualTransport|null,
+ *   result: import('./core.js').Result|null,
+ *   finishedAt: Date|null
+ * }} UiState
+ */
+
+/**
+ * A value the page flow guarantees is set by now (for example, the commitment after sealing).
+ * @template T
+ * @param {T|null|undefined} v
+ * @returns {T}
+ */
+function must(v) {
+  if (v == null) throw new Error('Internal error: a step was skipped. Please start over.');
+  return v;
+}
+
+/**
+ * Start the page. Every element is looked up by id in page.html.
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ */
 function start(doc, win) {
+  /** @type {(id: string) => any} element by id (the ids are fixed in page.html) */
   const $ = (id) => doc.getElementById(id);
+  /** @type {(el: HTMLElement, on?: boolean) => void} */
   const show = (el, on = true) => {
     el.hidden = !on;
   };
+  /** @type {(id: string, msg?: string) => void} */
   const setError = (id, msg) => {
     const el = $(id);
     el.textContent = msg || '';
     show(el, !!msg);
   };
+  /** @type {(name: string) => string|null} */
   const radio = (name) => {
-    const el = doc.querySelector(`input[name="${name}"]:checked`);
+    const el = /** @type {HTMLInputElement|null} */ (doc.querySelector(`input[name="${name}"]:checked`));
     return el ? el.value : null;
   };
 
   const ledger = new core.RunLedger();
+  /** @type {import('./themis.js').Themis|null} */
   let themis = null;
   let state = freshState();
 
+  /** @returns {UiState} */
   function freshState() {
     return {
-      dealRef: null,
-      role: null,
+      dealRef: '',
+      role: 'initiator', // always chosen again in step 1 before it is used
       mode: 'domain',
       schema: core.parseSchema(core.DEFAULT_SCHEMA),
       canonical: null,
-      readback: null,
+      readback: '',
       readbackNote: '',
       checkCode: null,
       commitment: null,
@@ -48,6 +91,7 @@ function start(doc, win) {
 
   /* ------------------------------------------------------------ helpers */
 
+  /** @param {string} filename @param {string} text */
   function download(filename, text) {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = win.URL.createObjectURL(blob);
@@ -60,6 +104,7 @@ function start(doc, win) {
     win.setTimeout(() => win.URL.revokeObjectURL(url), 10000);
   }
 
+  /** @param {string} textareaId @param {HTMLButtonElement} button */
   async function copyFrom(textareaId, button) {
     const ta = $(textareaId);
     let ok = false;
@@ -87,10 +132,12 @@ function start(doc, win) {
     }, 1500);
   }
 
+  /** @param {string} s */
   function fileSafe(s) {
     return s.replace(/[^A-Za-z0-9_-]/g, '_');
   }
 
+  /** @param {string} id @param {boolean} locked */
   function lockSection(id, locked) {
     for (const el of $(id).querySelectorAll('input, select, textarea, button')) {
       if (el.id === 'reset') continue;
@@ -110,10 +157,10 @@ function start(doc, win) {
     if (!d.ok) return setError('deal-error', d.error);
     const role = radio('role');
     if (!role) return setError('deal-error', 'Choose who starts. Agree this with the other side in the chat.');
-    const mode = radio('mode');
+    const mode = radio('mode') || 'domain';
     setError('deal-error', '');
     state.dealRef = d.value;
-    state.role = role;
+    state.role = role === 'responder' ? 'responder' : 'initiator';
     state.mode = mode;
     $('deal-ref').value = d.value;
     lockSection('sec-deal', true);
@@ -200,6 +247,7 @@ function start(doc, win) {
       }
       state.readbackNote = notes.join(' ');
     } else {
+      /** @type {Record<string, string>} */
       const values = {};
       for (const sel of $('fields-selects').querySelectorAll('select')) values[sel.dataset.field] = sel.value;
       const r = await core.normaliseFields(state.schema, values);
@@ -220,7 +268,7 @@ function start(doc, win) {
   $('entry-seal').addEventListener('click', async () => {
     if (!state.canonical || !$('readback-ok').checked) return;
     state.commitment = await core.createCommitment(state.dealRef, state.canonical);
-    $('my-commit').value = state.commitment.line;
+    $('my-commit').value = must(state.commitment).line;
     // The typed entry is no longer needed; the read-back still shows what is being checked.
     $('domain-1').value = '';
     $('domain-2').value = '';
@@ -231,9 +279,9 @@ function start(doc, win) {
 
   /* ------------------------------------------------- 3: fingerprints */
 
-  $('my-commit-copy').addEventListener('click', (e) => copyFrom('my-commit', e.currentTarget));
+  $('my-commit-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('my-commit', /** @type {HTMLButtonElement} */ (e.currentTarget)));
   $('opening-download').addEventListener('click', () => {
-    download(`dealcleared-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(state.commitment));
+    download(`dealcleared-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
   });
 
   $('seal-next').addEventListener('click', () => {
@@ -247,7 +295,7 @@ function start(doc, win) {
     if (theirs.dealRef !== state.dealRef) {
       return setError('seal-error', `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}.`);
     }
-    if (theirs.commitment === state.commitment.commitment) {
+    if (theirs.commitment === must(state.commitment).commitment) {
       return setError('seal-error', 'That is your own fingerprint. Paste the one the other side posted.');
     }
     setError('seal-error', '');
@@ -295,6 +343,7 @@ function start(doc, win) {
 
   $('compare-start').addEventListener('click', () => beginRun());
 
+  /** @param {string} text */
   function addProgress(text) {
     const li = doc.createElement('li');
     li.textContent = text;
@@ -317,9 +366,10 @@ function start(doc, win) {
     state.session = new core.Session({
       role: state.role,
       dealRef: state.dealRef,
-      canonicalSecret: state.canonical,
-      createComparator: themis.createComparator,
+      canonicalSecret: must(state.canonical),
+      createComparator: must(themis).createComparator,
     });
+    /** @type {((text: string) => void) | null} */
     let pending = null;
     state.transport = new ManualTransport({
       show: (block, info) => {
@@ -390,9 +440,10 @@ function start(doc, win) {
 
   /* ------------------------------------------------------ 5: result */
 
+  /** @param {import('./core.js').Result} result */
   async function showResult(result) {
     state.result = result;
-    state.checkCode = await state.session.checkCode();
+    state.checkCode = await must(state.session).checkCode();
     $('check-code').textContent = state.checkCode;
     state.finishedAt = new Date();
     const el = $('result-value');
@@ -418,16 +469,16 @@ function start(doc, win) {
       `role: ${state.role}`,
       `result: ${state.result === 'same' ? 'Same' : 'Different'}`,
       `check code: ${state.checkCode}`,
-      `my fingerprint: ${state.commitment.line}`,
+      `my fingerprint: ${must(state.commitment).line}`,
       `their fingerprint: ${state.theirCommitment}`,
-      `finished: ${state.finishedAt.toISOString()}`,
-      `tool: DealCleared Match ${core.TOOL_VERSION}, wasm-themis ${THEMIS_VERSION}, wasm sha256 ${themis.wasmSha256}`,
+      `finished: ${must(state.finishedAt).toISOString()}`,
+      `tool: DealCleared Match ${core.TOOL_VERSION}, wasm-themis ${THEMIS_VERSION}, wasm sha256 ${must(themis).wasmSha256}`,
       '',
     ];
     download(`dealcleared-record-${fileSafe(state.dealRef)}.txt`, lines.join('\n'));
   });
 
-  $('out-copy').addEventListener('click', (e) => copyFrom('out-block', e.currentTarget));
+  $('out-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('out-block', /** @type {HTMLButtonElement} */ (e.currentTarget)));
 
   /* ---------------------------------------------------------- reset */
 
@@ -484,7 +535,7 @@ function start(doc, win) {
       const r = await core.verifyOpening($('verify-commit').value, $('verify-opening').value);
       if (r.valid) {
         out.className = 'ok-text';
-        out.textContent = `Valid. For deal ${r.dealRef}, this fingerprint was sealed over: ${core.describeSecret(r.secret)}`;
+        out.textContent = `Valid. For deal ${r.dealRef}, this fingerprint was sealed over: ${core.describeSecret(must(r.secret))}`;
       } else {
         out.className = 'error';
         out.textContent = 'Not valid. ' + r.reason;

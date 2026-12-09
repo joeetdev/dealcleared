@@ -79,10 +79,29 @@ test('no GitHub Pages, no .nojekyll, no index.html left over', () => {
   }
 });
 
-test('no third-party dependencies and no CI workflows', () => {
+test('no runtime dependencies; dev tools pinned in the lockfile and absent from releases; no CI workflows', () => {
   const pkg = JSON.parse(read('package.json').toString());
-  for (const k of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies']) {
+  for (const k of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies']) {
     assert.ok(!pkg[k] || Object.keys(pkg[k]).length === 0, `${k} must be empty`);
+  }
+  // Development tools only, each pinned to an exact version and recorded in package-lock.json.
+  const dev = pkg.devDependencies || {};
+  assert.deepStrictEqual(Object.keys(dev).sort(), ['@eslint/js', '@types/node', 'eslint', 'globals', 'typescript']);
+  const lock = JSON.parse(read('package-lock.json').toString());
+  assert.strictEqual(lock.lockfileVersion, 3);
+  for (const [name, version] of Object.entries(dev)) {
+    assert.match(version, /^\d+\.\d+\.\d+$/, `${name} must be pinned exactly`);
+    const entry = lock.packages[`node_modules/${name}`];
+    assert.ok(entry && entry.version === version && entry.dev === true && /^sha512-/.test(entry.integrity), `${name} in package-lock.json`);
+  }
+  for (const [k, entry] of Object.entries(lock.packages)) if (k) assert.strictEqual(entry.dev, true, `${k} must be a dev-only package`);
+  assert.ok(pkg.scripts.typecheck.includes('tsc --noEmit') && pkg.scripts.lint.includes('--max-warnings 0'));
+  // The release files are built only from src/ and vendor/: no development package can reach them.
+  const { MODULES } = require('../scripts/build.js');
+  for (const m of MODULES) assert.ok(/^(src|vendor)\//.test(m), m);
+  for (const f of OUTS) {
+    const page = read(f).toString('latin1');
+    for (const name of Object.keys(dev)) assert.ok(!page.includes(`node_modules/${name}`), `${f} references ${name}`);
   }
   assert.ok(!fs.existsSync(path.join(ROOT, '.github', 'workflows')), '.github/workflows must not exist');
 });

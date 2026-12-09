@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * DealCleared Match core: everything except the user interface and the Themis loader.
@@ -28,12 +29,33 @@ const LEDGER_KEY = 'dealcleared-match.runs.v1';
  * Exact payload sizes (bytes) of the four Secure Comparator messages produced by the pinned
  * wasm-themis 0.15.0. Anything else is rejected before it reaches Themis.
  */
+/** @type {Readonly<Record<number, number>>} */
 const STEP_PAYLOAD_BYTES = Object.freeze({ 1: 192, 2: 352, 3: 256, 4: 96 });
 
 /** Who sends which step. The initiator sends 1 and 3, the responder sends 2 and 4. */
+/** @type {Readonly<Record<number, Role>>} */
 const STEP_SENDER = Object.freeze({ 1: 'initiator', 2: 'responder', 3: 'initiator', 4: 'responder' });
 
+/**
+ * @typedef {'initiator'|'responder'} Role
+ * @typedef {'same'|'different'} Result
+ * @typedef {{ok: false, error: string}} Failure
+ * @typedef {{id: string, label: string, options: readonly string[]}} SchemaField
+ * @typedef {{id: string, version: number, title: string, fields: readonly SchemaField[]}} Schema
+ * @typedef {{dealRef: string, canonicalSecret: string, nonceHex: string, commitment: string, line: string}} Commitment
+ * @typedef {{dealRef: string, runId: string, step: number, payload: Uint8Array}} Message
+ * @typedef {{getItem(k: string): string|null, setItem(k: string, v: string): void, removeItem(k: string): void}} StorageLike
+ * @typedef {{runs: number, max: number, allowed: boolean, needsRetryConsent: boolean, refused: boolean, storageAvailable: boolean}} LedgerStatus
+ * @typedef {{append(secret: Uint8Array): void, begin(): Uint8Array, proceed(msg: Uint8Array): Uint8Array|undefined,
+ *   complete(): boolean, compareEqual(): boolean, destroy(): void}} Comparator
+ *   The subset of Themis SecureComparator used here.
+ */
+
 class MatchError extends Error {
+  /**
+   * @param {string} code short machine-readable reason, e.g. "wrong-deal"
+   * @param {string} message explanation for the user
+   */
   constructor(code, message) {
     super(message);
     this.name = 'MatchError';
@@ -43,8 +65,13 @@ class MatchError extends Error {
 
 /* ------------------------------------------------------------------ bytes */
 
+/** @type {(s: string) => Uint8Array} */
 const utf8 = (s) => new TextEncoder().encode(s);
 
+/**
+ * @param {Uint8Array[]} parts
+ * @returns {Uint8Array}
+ */
 function concatBytes(parts) {
   let len = 0;
   for (const p of parts) len += p.length;
@@ -57,7 +84,11 @@ function concatBytes(parts) {
   return out;
 }
 
-/** Unambiguous framing: each field is a 4-byte big-endian length followed by its bytes. */
+/**
+ * Unambiguous framing: each field is a 4-byte big-endian length followed by its bytes.
+ * @param {(string|Uint8Array)[]} fields
+ * @returns {Uint8Array}
+ */
 function lengthPrefixed(fields) {
   const parts = [];
   for (const f of fields) {
@@ -69,12 +100,20 @@ function lengthPrefixed(fields) {
   return concatBytes(parts);
 }
 
+/**
+ * @param {Uint8Array} bytes
+ * @returns {string} lowercase hexadecimal
+ */
 function toHex(bytes) {
   let s = '';
   for (const b of bytes) s += b.toString(16).padStart(2, '0');
   return s;
 }
 
+/**
+ * @param {string} hex lowercase hexadecimal
+ * @returns {Uint8Array}
+ */
 function fromHex(hex) {
   if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
     throw new MatchError('bad-hex', 'Expected lowercase hexadecimal.');
@@ -84,12 +123,20 @@ function fromHex(hex) {
   return out;
 }
 
+/**
+ * @param {Uint8Array} bytes
+ * @returns {string} unpadded base64url
+ */
 function toBase64Url(bytes) {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/**
+ * @param {string} s canonical unpadded base64url
+ * @returns {Uint8Array}
+ */
 function fromBase64Url(s) {
   if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) {
     throw new MatchError('bad-base64', 'The message contains characters that do not belong in it.');
@@ -105,12 +152,20 @@ function fromBase64Url(s) {
   return out;
 }
 
+/**
+ * @param {number} n
+ * @returns {Uint8Array}
+ */
 function randomBytes(n) {
   const out = new Uint8Array(n);
   globalThis.crypto.getRandomValues(out);
   return out;
 }
 
+/**
+ * @param {Uint8Array} bytes
+ * @returns {Promise<Uint8Array>}
+ */
 async function sha256(bytes) {
   if (!globalThis.crypto || !globalThis.crypto.subtle) {
     throw new MatchError(
@@ -118,9 +173,14 @@ async function sha256(bytes) {
       'This browser does not provide SHA-256 (Web Crypto). Open the page over https or as a local file in a current browser.'
     );
   }
-  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', /** @type {BufferSource} */ (bytes)));
 }
 
+/**
+ * @param {Uint8Array} a
+ * @param {Uint8Array} b
+ * @returns {boolean}
+ */
 function bytesEqual(a, b) {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -135,6 +195,8 @@ const DEAL_REF_RE = /^[A-Z0-9](?:[A-Z0-9_-]{0,62}[A-Z0-9])?$/;
 /**
  * Deal reference: trimmed and upper-cased. Letters, digits, '-' and '_' only, 1 to 64 characters,
  * starting and ending with a letter or digit. (No spaces, so it survives copy-paste intact.)
+ * @param {unknown} input
+ * @returns {{ok: true, value: string} | Failure}
  */
 function normaliseDealRef(input) {
   const v = String(input == null ? '' : input).trim().toUpperCase();
@@ -225,7 +287,6 @@ function punycodeDecodeLabel(input) {
 
 /**
  * @typedef {{ok: true, value: string, dropped: string, international: boolean, unicode: string}} DomainOk
- * @typedef {{ok: false, error: string}} Failure
  */
 
 /**
@@ -303,13 +364,13 @@ function normaliseDomain(input) {
     }
     international = true;
     const decoded = punycodeDecodeLabel(l.slice(4));
-    if (decoded === null || !/[^\x00-\x7f]/.test(decoded)) return invalidIdn;
+    if (decoded === null || ![...decoded].some((ch) => /** @type {number} */ (ch.codePointAt(0)) > 0x7f)) return invalidIdn;
     unicodeLabels.push(decoded);
   }
   const unicode = unicodeLabels.join('.');
   if (international) {
     // The Unicode form must convert back to exactly the ASCII form we compare.
-    let back = null;
+    let back;
     try {
       back = new URL('http://' + unicode + '/').hostname;
     } catch (e) {
@@ -351,8 +412,13 @@ const SCHEMA_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 const FIELD_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
 const OPTION_RE = /^[A-Za-z0-9_.+-](?:[A-Za-z0-9 _.+-]{0,62}[A-Za-z0-9_.+-])?$/;
 
-/** Validate a schema (object or JSON text) and return a normalised, frozen copy. */
+/**
+ * Validate a schema (object or JSON text) and return a normalised, frozen copy.
+ * @param {unknown} input a schema object, or its JSON text
+ * @returns {Schema}
+ */
 function parseSchema(input) {
+  /** @type {any} */
   let obj = input;
   if (typeof input === 'string') {
     try {
@@ -361,6 +427,7 @@ function parseSchema(input) {
       throw new MatchError('bad-schema', 'The schema is not valid JSON.');
     }
   }
+  /** @type {(m: string) => never} */
   const fail = (m) => {
     throw new MatchError('bad-schema', m);
   };
@@ -375,7 +442,7 @@ function parseSchema(input) {
     fail('Schema "fields" must list between 1 and 20 fields.');
   }
   const seen = new Set();
-  const fields = obj.fields.map((f, i) => {
+  const fields = obj.fields.map((/** @type {any} */ f, /** @type {number} */ i) => {
     if (!f || typeof f !== 'object') fail(`Field ${i + 1} must be an object.`);
     if (typeof f.id !== 'string' || !FIELD_ID_RE.test(f.id)) {
       fail(`Field ${i + 1} needs an "id" of lower-case letters, digits, "-" or "_".`);
@@ -388,7 +455,7 @@ function parseSchema(input) {
       fail(`Field "${f.id}" must have between 2 and 500 options.`);
     }
     const optSeen = new Set();
-    const options = f.options.map((o) => {
+    const options = f.options.map((/** @type {unknown} */ o) => {
       if (typeof o !== 'string' || !OPTION_RE.test(o)) {
         fail(`Field "${f.id}" has an option that is not plain letters, digits, spaces or "_.+-".`);
       }
@@ -402,7 +469,11 @@ function parseSchema(input) {
   return Object.freeze({ id: obj.id, version: obj.version, title, fields: Object.freeze(fields) });
 }
 
-/** Canonical JSON of the parts of a schema that affect matching (not titles or labels). */
+/**
+ * Canonical JSON of the parts of a schema that affect matching (not titles or labels).
+ * @param {Schema} schema
+ * @returns {string}
+ */
 function schemaCanonical(schema) {
   return JSON.stringify({
     id: schema.id,
@@ -411,7 +482,11 @@ function schemaCanonical(schema) {
   });
 }
 
-/** Short fingerprint (first 16 hex characters of SHA-256) so both sides can check they agree. */
+/**
+ * Short fingerprint (first 16 hex characters of SHA-256) so both sides can check they agree.
+ * @param {Schema} schema
+ * @returns {Promise<string>} 16 hexadecimal characters
+ */
 async function schemaFingerprint(schema) {
   return toHex(await sha256(utf8('dealcleared-match-schema-v1\n' + schemaCanonical(schema)))).slice(0, 16);
 }
@@ -420,6 +495,9 @@ async function schemaFingerprint(schema) {
  * Canonical form of a fields entry:
  *   fields:<schema id>@<version>#<schema fingerprint>;<field id>=<value>;...
  * Fields always appear in schema order. Every value must be one of the schema's options.
+ * @param {unknown} schemaInput
+ * @param {Record<string, string> | null | undefined} values field id to chosen option
+ * @returns {Promise<{ok: true, value: string, readback: string, fingerprint: string} | Failure>}
  */
 async function normaliseFields(schemaInput, values) {
   const schema = parseSchema(schemaInput);
@@ -441,12 +519,20 @@ async function normaliseFields(schemaInput, values) {
   };
 }
 
-/** Canonical secret string for a domain entry. */
+/**
+ * Canonical secret string for a domain entry.
+ * @param {string} normalisedDomain
+ * @returns {string}
+ */
 function domainSecret(normalisedDomain) {
   return 'domain:' + normalisedDomain;
 }
 
-/** Human-readable read-back of a canonical secret string. */
+/**
+ * Human-readable read-back of a canonical secret string.
+ * @param {string} canonical
+ * @returns {string}
+ */
 function describeSecret(canonical) {
   if (canonical.startsWith('domain:')) {
     const d = normaliseDomain(canonical.slice(7));
@@ -459,6 +545,9 @@ function describeSecret(canonical) {
 /**
  * The exact bytes handed to Secure Comparator. The deal reference is bound in, so the same
  * secret under two different deal references never compares as equal.
+ * @param {string} dealRef
+ * @param {string} canonicalSecret
+ * @returns {Uint8Array}
  */
 function comparedSecretBytes(dealRef, canonicalSecret) {
   return lengthPrefixed([SECRET_DOMAIN, dealRef, canonicalSecret]);
@@ -470,6 +559,10 @@ function comparedSecretBytes(dealRef, canonicalSecret) {
  * Sealed fingerprint (commitment):
  *   SHA-256( LP("dealcleared-match-commit-v1") || LP(deal ref) || LP(canonical secret) || LP(nonce) )
  * where LP(x) is a 4-byte big-endian length followed by x, and nonce is 32 random bytes.
+ * @param {string} dealRef
+ * @param {string} canonicalSecret
+ * @param {Uint8Array} nonce 32 bytes
+ * @returns {Promise<string>} 64 hexadecimal characters
  */
 async function computeCommitment(dealRef, canonicalSecret, nonce) {
   if (!(nonce instanceof Uint8Array) || nonce.length !== NONCE_BYTES) {
@@ -478,11 +571,20 @@ async function computeCommitment(dealRef, canonicalSecret, nonce) {
   return toHex(await sha256(lengthPrefixed([COMMIT_DOMAIN, dealRef, canonicalSecret, nonce])));
 }
 
+/**
+ * @param {string} dealRef
+ * @param {string} commitmentHex
+ * @returns {string}
+ */
 function formatCommitment(dealRef, commitmentHex) {
   return `${COMMIT_PREFIX}|${dealRef}|${commitmentHex}`;
 }
 
-/** Parse a posted fingerprint line, e.g. "DEALCLEARED-COMMIT-V1|DEAL-001|<64 hex>". */
+/**
+ * Parse a posted fingerprint line, e.g. "DEALCLEARED-COMMIT-V1|DEAL-001|<64 hex>".
+ * @param {unknown} text
+ * @returns {{dealRef: string, commitment: string}}
+ */
 function parseCommitment(text) {
   const t = String(text == null ? '' : text).replace(/\s+/g, '');
   const m = /^DEALCLEARED-COMMIT-V1\|([^|]+)\|([0-9a-fA-F]{64})$/.exec(t);
@@ -497,14 +599,23 @@ function parseCommitment(text) {
   return { dealRef: m[1], commitment: m[2].toLowerCase() };
 }
 
-/** Create a commitment with a fresh 32-byte nonce. */
+/**
+ * Create a commitment with a fresh 32-byte nonce.
+ * @param {string} dealRef
+ * @param {string} canonicalSecret
+ * @returns {Promise<Commitment>}
+ */
 async function createCommitment(dealRef, canonicalSecret) {
   const nonce = randomBytes(NONCE_BYTES);
   const commitment = await computeCommitment(dealRef, canonicalSecret, nonce);
   return { dealRef, canonicalSecret, nonceHex: toHex(nonce), commitment, line: formatCommitment(dealRef, commitment) };
 }
 
-/** The private "opening" a user keeps; revealing it later proves what they entered. */
+/**
+ * The private "opening" a user keeps; revealing it later proves what they entered.
+ * @param {Commitment} c
+ * @returns {string}
+ */
 function formatOpening(c) {
   return [
     OPENING_HEADER,
@@ -516,6 +627,10 @@ function formatOpening(c) {
   ].join('\n');
 }
 
+/**
+ * @param {unknown} text
+ * @returns {{dealRef: string, canonicalSecret: string, nonceHex: string, commitment: string|null}}
+ */
 function parseOpening(text) {
   const lines = String(text == null ? '' : text)
     .replace(/\r\n?/g, '\n')
@@ -526,6 +641,7 @@ function parseOpening(text) {
     throw new MatchError('bad-opening', 'That is not a DealCleared Match opening. It should start with DEALCLEARED-OPENING-V1.');
   };
   if (lines[0] !== OPENING_HEADER) bad();
+  /** @type {Record<string, string>} */
   const kv = {};
   for (const l of lines.slice(1)) {
     const i = l.indexOf(':');
@@ -542,6 +658,9 @@ function parseOpening(text) {
 /**
  * Verify an opening against a posted fingerprint line.
  * Returns { valid, reason, dealRef, secret }.
+ * @param {unknown} commitmentLine
+ * @param {unknown} openingText
+ * @returns {Promise<{valid: boolean, reason: string, dealRef?: string, secret?: string}>}
  */
 async function verifyOpening(commitmentLine, openingText) {
   const c = parseCommitment(commitmentLine);
@@ -562,13 +681,20 @@ async function verifyOpening(commitmentLine, openingText) {
  * chk is the first 8 hex characters of SHA-256 of everything before "|chk=". It catches
  * copy-paste damage; it is not a security feature (Secure Comparator protects the content).
  * All whitespace is ignored when reading, so line-wrapping by a chat app does no harm.
+ * @param {Message} m
+ * @returns {Promise<string>}
  */
-async function encodeMessage({ dealRef, runId, step, payload }) {
+async function encodeMessage(m) {
+  const { dealRef, runId, step, payload } = m;
   const body = `${PROTOCOL}|${PROTOCOL_VERSION}|${dealRef}|run=${runId}|step=${step}/${TOTAL_STEPS}|${toBase64Url(payload)}`;
   const chk = toHex(await sha256(utf8(body))).slice(0, 8);
   return `${body}|chk=${chk}`;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {Promise<Message>}
+ */
 async function decodeMessage(text) {
   const t = String(text == null ? '' : text).replace(/\s+/g, '');
   if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
@@ -604,6 +730,10 @@ async function decodeMessage(text) {
 
 /* ------------------------------------------------------------ run limit */
 
+/**
+ * @param {StorageLike | null | undefined} storage
+ * @returns {StorageLike | null}
+ */
 function safeStorage(storage) {
   if (storage === null) return null;
   try {
@@ -627,12 +757,14 @@ function safeStorage(storage) {
  * party to take part live.
  */
 class RunLedger {
+  /** @param {StorageLike | null} [storage] defaults to globalThis.localStorage; null means no storage */
   constructor(storage) {
     this.storage = safeStorage(storage);
   }
   get available() {
     return this.storage !== null;
   }
+  /** @returns {Record<string, {count?: number, at?: string[]}>} */
   _read() {
     if (!this.storage) return {};
     try {
@@ -642,15 +774,25 @@ class RunLedger {
       return {};
     }
   }
+  /** @param {Record<string, {count?: number, at?: string[]}>} obj */
   _write(obj) {
     if (!this.storage) return;
     this.storage.setItem(LEDGER_KEY, JSON.stringify(obj));
   }
+  /**
+   * @param {string} dealRef
+   * @returns {number}
+   */
   runs(dealRef) {
     const e = this._read()[dealRef];
-    return e && Number.isInteger(e.count) && e.count > 0 ? e.count : 0;
+    const c = e && e.count;
+    return typeof c === 'number' && Number.isInteger(c) && c > 0 ? c : 0;
   }
-  /** { runs, max, allowed, needsRetryConsent, refused, storageAvailable } */
+  /**
+   * { runs, max, allowed, needsRetryConsent, refused, storageAvailable }
+   * @param {string} dealRef
+   * @returns {LedgerStatus}
+   */
   status(dealRef) {
     const runs = this.runs(dealRef);
     return {
@@ -662,7 +804,12 @@ class RunLedger {
       storageAvailable: this.available,
     };
   }
-  /** Throw MatchError if a new run of this deal is not allowed now. Records nothing. */
+  /**
+   * Throw MatchError if a new run of this deal is not allowed now. Records nothing.
+   * @param {string} dealRef
+   * @param {{retryAgreed?: boolean}} [opts]
+   * @returns {LedgerStatus}
+   */
   assertAllowed(dealRef, { retryAgreed = false } = {}) {
     const st = this.status(dealRef);
     if (st.refused) {
@@ -679,7 +826,12 @@ class RunLedger {
     }
     return st;
   }
-  /** Check the policy and, if allowed, record a new run. Throws MatchError if refused. */
+  /**
+   * Check the policy and, if allowed, record a new run. Throws MatchError if refused.
+   * @param {string} dealRef
+   * @param {{retryAgreed?: boolean, now?: Date}} [opts]
+   * @returns {LedgerStatus}
+   */
   begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
     const st = this.assertAllowed(dealRef, { retryAgreed });
     const all = this._read();
@@ -711,7 +863,7 @@ class Session {
    * @param {'initiator'|'responder'} o.role
    * @param {string} o.dealRef        normalised deal reference
    * @param {string} o.canonicalSecret canonical secret string
-   * @param {() => object} o.createComparator returns a fresh Themis SecureComparator
+   * @param {() => Comparator} o.createComparator returns a fresh Themis SecureComparator
    */
   constructor({ role, dealRef, canonicalSecret, createComparator }) {
     if (role !== 'initiator' && role !== 'responder') throw new MatchError('role', 'Unknown role.');
@@ -720,20 +872,26 @@ class Session {
     if (typeof canonicalSecret !== 'string' || !canonicalSecret) throw new MatchError('secret', 'Missing secret.');
     this.role = role;
     this.dealRef = dealRef;
+    /** @type {string|null} */
     this.runId = null;
-    this.state = 'new'; // new | waiting | done | failed
+    /** @type {'new'|'waiting'|'done'|'failed'} */
+    this.state = 'new';
     this.expectStep = role === 'initiator' ? 2 : 1;
-    this.result = null; // 'same' | 'different'
-    this.transcript = []; // the four blocks, in order, without whitespace
+    /** @type {Result|null} */
+    this.result = null;
+    /** @type {string[]} the four blocks, in order, without whitespace */
+    this.transcript = [];
+    /** @type {Comparator|null} */
     this.comparator = createComparator();
     this.comparator.append(comparedSecretBytes(dealRef, canonicalSecret));
   }
 
+  /** @returns {Promise<string>} block 1 */
   async start() {
     if (this.role !== 'initiator') throw new MatchError('role', 'Only the side that starts can create the first block.');
     if (this.state !== 'new') throw new MatchError('state', 'This run has already started.');
     this.runId = toHex(randomBytes(RUN_ID_BYTES));
-    const payload = this._guard(() => this.comparator.begin());
+    const payload = this._guard(() => this._cmp().begin());
     this.state = 'waiting';
     const block = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: 1, payload });
     this.transcript.push(block);
@@ -743,6 +901,8 @@ class Session {
   /**
    * Fully check an incoming block against this run without touching the comparator.
    * Returns the decoded message, or throws MatchError (the user can paste again).
+   * @param {unknown} text
+   * @returns {Promise<Message>}
    */
   async check(text) {
     if (this.state === 'done') throw new MatchError('state', 'This run is finished.');
@@ -774,6 +934,7 @@ class Session {
    * Check code: a short hash of all four blocks exactly as this side sent and received them.
    * Both sides read it out to each other. If anyone changed, replaced or relayed blocks through
    * a second run, the two codes differ. Available once the run is done.
+   * @returns {Promise<string|null>} e.g. "4F2A-91C0-7B3E", or null before the run is done
    */
   async checkCode() {
     if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
@@ -781,12 +942,16 @@ class Session {
     return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
   }
 
-  /** Returns { outgoing: string|null, result: 'same'|'different'|null }. */
+  /**
+   * Returns { outgoing: string|null, result: 'same'|'different'|null }.
+   * @param {unknown} text
+   * @returns {Promise<{outgoing: string|null, result: Result|null}>}
+   */
   async receive(text) {
     const msg = await this.check(text);
     if (this.runId === null) this.runId = msg.runId;
     this.transcript.push(String(text).replace(/\s+/g, ''));
-    const reply = this._guard(() => this.comparator.proceed(msg.payload));
+    const reply = this._guard(() => this._cmp().proceed(msg.payload));
     let outgoing = null;
     const nextStep = msg.step + 1;
     if (nextStep <= TOTAL_STEPS) {
@@ -803,6 +968,20 @@ class Session {
     return { outgoing, result: this.result };
   }
 
+  /**
+   * The live comparator. Inside _guard and _finish, a destroyed one fails the run closed.
+   * @returns {Comparator}
+   */
+  _cmp() {
+    if (!this.comparator) throw new MatchError('state', 'This run has ended.');
+    return this.comparator;
+  }
+
+  /**
+   * @template T
+   * @param {() => T} fn
+   * @returns {T}
+   */
   _guard(fn) {
     try {
       return fn();
@@ -815,8 +994,8 @@ class Session {
   _finish() {
     let equal;
     try {
-      if (!this.comparator.complete()) throw new Error('not complete');
-      equal = this.comparator.compareEqual();
+      if (!this._cmp().complete()) throw new Error('not complete');
+      equal = this._cmp().compareEqual();
     } catch (e) {
       this._fail();
       throw new MatchError('protocol', 'The comparison did not complete. No result was produced.');
