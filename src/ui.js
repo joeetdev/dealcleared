@@ -50,7 +50,7 @@ function start(doc, win) {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = win.URL.createObjectURL(blob);
     const a = doc.createElement('a');
-    a.href = url;
+    a.href = url; // offline-ok: blob: URL of a file created in this page, for a local download
     a.download = filename;
     doc.body.appendChild(a);
     a.click();
@@ -377,6 +377,8 @@ function start(doc, win) {
     if (state.role === 'responder') {
       $('result-explain').textContent += ' Send the last block above to the other side so they see the result too.';
     }
+    $('result-explain').textContent +=
+      ' Tell each other in the chat which result you each see. If your results differ, a block was damaged or interfered with: treat the check as failed.';
     show($('sec-result'));
   }
 
