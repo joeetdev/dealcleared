@@ -1,0 +1,16 @@
+{
+  "name": "blindmatch",
+  "version": "1.0.0",
+  "description": "Check whether two parties hold the same secret, revealing only Same or Different. Offline, single file, Themis Secure Comparator.",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "verify": "node scripts/build.js --check",
+    "test": "node test/run.js",
+    "test:browser": "node test/browser/e2e.js"
+  }
+}

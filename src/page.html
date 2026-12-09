@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{CSP}}">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>blindmatch</title>
+<style>{{STYLE}}</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>blindmatch</h1>
+  <p class="lead">Find out whether you and another party hold the same secret (for example, a buyer's website) without either of you revealing it. You learn only <strong>Same</strong> or <strong>Different</strong>.</p>
+  <p id="lib-status" class="status" role="status">Loading the comparison library…</p>
+  <noscript><p class="error">This page needs JavaScript to run. It works offline and makes no network connections.</p></noscript>
+</header>
+
+<section id="sec-deal" aria-labelledby="h-deal">
+  <h2 id="h-deal"><span class="num">1</span> The deal</h2>
+  <label for="deal-ref">Deal reference you have both agreed</label>
+  <input id="deal-ref" autocomplete="off" spellcheck="false" placeholder="SFT-001" maxlength="64">
+  <fieldset>
+    <legend>Who starts?</legend>
+    <label class="choice"><input type="radio" name="role" value="initiator"> I start (I send the first block)</label>
+    <label class="choice"><input type="radio" name="role" value="responder"> The other side starts</label>
+  </fieldset>
+  <fieldset>
+    <legend>What are you comparing?</legend>
+    <label class="choice"><input type="radio" name="mode" value="domain" checked> A website domain</label>
+    <label class="choice"><input type="radio" name="mode" value="fields"> Choices from a list (fields)</label>
+  </fieldset>
+  <p id="deal-error" class="error" role="alert" hidden></p>
+  <button id="deal-next" type="button">Continue</button>
+</section>
+
+<section id="sec-entry" aria-labelledby="h-entry" hidden>
+  <h2 id="h-entry"><span class="num">2</span> Your entry</h2>
+  <div id="entry-domain">
+    <label for="domain-1">Website domain</label>
+    <input id="domain-1" autocomplete="off" spellcheck="false" placeholder="example.com">
+    <label for="domain-2">Type it again</label>
+    <input id="domain-2" autocomplete="off" spellcheck="false" placeholder="example.com">
+    <p class="hint">Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com.</p>
+  </div>
+  <div id="entry-fields" hidden>
+    <div id="fields-selects"></div>
+    <p class="hint">List: <strong id="schema-title"></strong>. List fingerprint: <code id="schema-fp"></code>. Check that the other side sees the same fingerprint.</p>
+    <details>
+      <summary>Use a different list</summary>
+      <p class="hint">Paste a list (schema) you have both agreed, as JSON. Both of you must use exactly the same list.</p>
+      <label for="schema-json">Schema (JSON)</label>
+      <textarea id="schema-json" rows="10" spellcheck="false"></textarea>
+      <button id="schema-apply" type="button" class="secondary">Use this list</button>
+      <p id="schema-error" class="error" role="alert" hidden></p>
+    </details>
+  </div>
+  <p id="entry-error" class="error" role="alert" hidden></p>
+  <button id="entry-check" type="button">Check my entry</button>
+  <div id="readback" class="readback" hidden>
+    <p>You are checking: <strong id="readback-value"></strong></p>
+    <p>for deal <strong id="readback-deal"></strong>.</p>
+    <label class="choice"><input type="checkbox" id="readback-ok"> Yes, this is exactly what I mean to check</label>
+    <button id="entry-seal" type="button" disabled>Seal it</button>
+  </div>
+</section>
+
+<section id="sec-seal" aria-labelledby="h-seal" hidden>
+  <h2 id="h-seal"><span class="num">3</span> Sealed fingerprints</h2>
+  <p>Post your sealed fingerprint in the chat <strong>before</strong> you compare. It does not reveal your entry, but it lets you prove later what you entered.</p>
+  <label for="my-commit">Your sealed fingerprint (post this in the chat)</label>
+  <div class="copyrow">
+    <textarea id="my-commit" rows="3" readonly spellcheck="false"></textarea>
+    <button id="my-commit-copy" type="button" class="secondary">Copy</button>
+  </div>
+  <p>Your <em>opening</em> is the key that unseals your fingerprint. Keep it private. Only share it if you later need to prove what you entered.</p>
+  <button id="opening-download" type="button" class="secondary">Download my opening</button>
+  <label class="choice"><input type="checkbox" id="opening-saved"> I have saved my opening somewhere safe</label>
+  <label for="their-commit">The other side's sealed fingerprint (paste it from the chat)</label>
+  <textarea id="their-commit" rows="3" spellcheck="false" placeholder="BLINDMATCH-COMMIT-V1|SFT-001|…"></textarea>
+  <p id="seal-error" class="error" role="alert" hidden></p>
+  <button id="seal-next" type="button">Continue to the comparison</button>
+</section>
+
+<section id="sec-compare" aria-labelledby="h-compare" hidden>
+  <h2 id="h-compare"><span class="num">4</span> Compare</h2>
+  <p id="limit-status" class="hint"></p>
+  <p class="hint">One check per deal, plus at most one retry that you both agree. This limit is a reminder kept in this browser only. The real protection is that every check needs the other side to take part, live.</p>
+  <label id="retry-row" class="choice" hidden><input type="checkbox" id="retry-agreed"> Both parties have agreed to a retry (this is the last run allowed for this deal)</label>
+  <p id="compare-intro"></p>
+  <button id="compare-start" type="button">Start the comparison</button>
+  <div id="out-box" hidden>
+    <label for="out-block" id="out-label">Send this block to the other side</label>
+    <div class="copyrow">
+      <textarea id="out-block" rows="5" readonly spellcheck="false"></textarea>
+      <button id="out-copy" type="button" class="secondary">Copy</button>
+    </div>
+  </div>
+  <div id="in-box" hidden>
+    <label for="in-block" id="in-label">Paste the other side's block</label>
+    <textarea id="in-block" rows="5" spellcheck="false" placeholder="BLINDMATCH|v1|…"></textarea>
+    <button id="in-submit" type="button">Use this block</button>
+  </div>
+  <p id="compare-error" class="error" role="alert" hidden></p>
+  <ol id="progress" class="progress"></ol>
+</section>
+
+<section id="sec-result" aria-labelledby="h-result" hidden>
+  <h2 id="h-result"><span class="num">5</span> Result</h2>
+  <p id="result-value" class="result" role="status"></p>
+  <p id="result-explain"></p>
+  <button id="record-download" type="button" class="secondary">Download a record of this check</button>
+</section>
+
+<section id="sec-reset" hidden>
+  <button id="reset" type="button" class="secondary">Start over</button>
+</section>
+
+<section aria-labelledby="h-verify">
+  <details>
+    <summary id="h-verify">Verify a sealed fingerprint</summary>
+    <p>If someone shares their opening with you, check it against the fingerprint they posted before the check.</p>
+    <label for="verify-commit">Sealed fingerprint (as posted)</label>
+    <textarea id="verify-commit" rows="3" spellcheck="false" placeholder="BLINDMATCH-COMMIT-V1|SFT-001|…"></textarea>
+    <label for="verify-opening">Opening</label>
+    <textarea id="verify-opening" rows="6" spellcheck="false" placeholder="BLINDMATCH-OPENING-V1&#10;deal: …&#10;secret: …&#10;nonce: …"></textarea>
+    <label for="verify-file">or load an opening file</label>
+    <input id="verify-file" type="file" accept=".txt,text/plain">
+    <button id="verify-run" type="button" class="secondary">Verify</button>
+    <p id="verify-result" role="status"></p>
+  </details>
+</section>
+
+<footer>
+  <p><strong>What this page does not do.</strong> It makes no network connections and has no server. It cannot stop the other side typing a guess instead of their real entry, but each guess needs a live run with you, runs are limited, and the sealed fingerprints make any such guess provable later.</p>
+  <p class="small">blindmatch {{VERSION}} · cryptography: Themis Secure Comparator (wasm-themis {{THEMIS_VERSION}}, Apache-2.0, Cossack Labs) · WebAssembly SHA-256 {{THEMIS_WASM_SHA256}}</p>
+</footer>
+</main>
+<script type="application/octet-stream" id="libthemis-wasm">{{WASM_B64}}</script>
+<script>{{SCRIPT}}</script>
+</body>
+</html>

@@ -1,0 +1,477 @@
+'use strict';
+/**
+ * Browser user interface. All state lives in memory in this page. Only the run counter
+ * (deal references and times, never secrets) is written to localStorage.
+ */
+
+const core = require('./core.js');
+const { loadThemis, THEMIS_VERSION } = require('./themis.js');
+const { ManualTransport, runOverTransport } = require('./transport.js');
+
+function start(doc, win) {
+  const $ = (id) => doc.getElementById(id);
+  const show = (el, on = true) => {
+    el.hidden = !on;
+  };
+  const setError = (id, msg) => {
+    const el = $(id);
+    el.textContent = msg || '';
+    show(el, !!msg);
+  };
+  const radio = (name) => {
+    const el = doc.querySelector(`input[name="${name}"]:checked`);
+    return el ? el.value : null;
+  };
+
+  const ledger = new core.RunLedger();
+  let themis = null;
+  let state = freshState();
+
+  function freshState() {
+    return {
+      dealRef: null,
+      role: null,
+      mode: 'domain',
+      schema: core.parseSchema(core.DEFAULT_SCHEMA),
+      canonical: null,
+      readback: null,
+      commitment: null,
+      theirCommitment: null,
+      session: null,
+      transport: null,
+      result: null,
+      finishedAt: null,
+    };
+  }
+
+  /* ------------------------------------------------------------ helpers */
+
+  function download(filename, text) {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = win.URL.createObjectURL(blob);
+    const a = doc.createElement('a');
+    a.href = url;
+    a.download = filename;
+    doc.body.appendChild(a);
+    a.click();
+    a.remove();
+    win.setTimeout(() => win.URL.revokeObjectURL(url), 10000);
+  }
+
+  async function copyFrom(textareaId, button) {
+    const ta = $(textareaId);
+    let ok = false;
+    try {
+      if (win.navigator.clipboard && win.navigator.clipboard.writeText) {
+        await win.navigator.clipboard.writeText(ta.value);
+        ok = true;
+      }
+    } catch (e) {
+      ok = false;
+    }
+    if (!ok) {
+      ta.focus();
+      ta.select();
+      try {
+        ok = doc.execCommand('copy');
+      } catch (e) {
+        ok = false;
+      }
+    }
+    const old = button.textContent;
+    button.textContent = ok ? 'Copied' : 'Select and copy';
+    win.setTimeout(() => {
+      button.textContent = old;
+    }, 1500);
+  }
+
+  function fileSafe(s) {
+    return s.replace(/[^A-Za-z0-9_-]/g, '_');
+  }
+
+  function lockSection(id, locked) {
+    for (const el of $(id).querySelectorAll('input, select, textarea, button')) {
+      if (el.id === 'reset') continue;
+      if (locked) {
+        el.dataset.wasDisabled = el.disabled ? '1' : '';
+        el.disabled = true;
+      } else {
+        el.disabled = el.dataset.wasDisabled === '1';
+      }
+    }
+  }
+
+  /* ------------------------------------------------------- 1: the deal */
+
+  $('deal-next').addEventListener('click', () => {
+    const d = core.normaliseDealRef($('deal-ref').value);
+    if (!d.ok) return setError('deal-error', d.error);
+    const role = radio('role');
+    if (!role) return setError('deal-error', 'Choose who starts. Agree this with the other side in the chat.');
+    const mode = radio('mode');
+    setError('deal-error', '');
+    state.dealRef = d.value;
+    state.role = role;
+    state.mode = mode;
+    $('deal-ref').value = d.value;
+    lockSection('sec-deal', true);
+    show($('entry-domain'), mode === 'domain');
+    show($('entry-fields'), mode === 'fields');
+    if (mode === 'fields') renderFields();
+    show($('sec-entry'));
+    show($('sec-reset'));
+    (mode === 'domain' ? $('domain-1') : $('sec-entry')).focus();
+  });
+
+  /* ------------------------------------------------------ 2: the entry */
+
+  async function renderFields() {
+    const box = $('fields-selects');
+    box.textContent = '';
+    for (const f of state.schema.fields) {
+      const label = doc.createElement('label');
+      label.htmlFor = 'field-' + f.id;
+      label.textContent = f.label;
+      const sel = doc.createElement('select');
+      sel.id = 'field-' + f.id;
+      sel.dataset.field = f.id;
+      const blank = doc.createElement('option');
+      blank.value = '';
+      blank.textContent = 'Choose…';
+      sel.appendChild(blank);
+      for (const o of f.options) {
+        const opt = doc.createElement('option');
+        opt.value = o;
+        opt.textContent = o;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', hideReadback);
+      box.appendChild(label);
+      box.appendChild(sel);
+    }
+    $('schema-title').textContent = state.schema.title;
+    $('schema-fp').textContent = await core.schemaFingerprint(state.schema);
+    if (!$('schema-json').value) $('schema-json').value = JSON.stringify(core.DEFAULT_SCHEMA, null, 2);
+  }
+
+  $('schema-apply').addEventListener('click', () => {
+    try {
+      state.schema = core.parseSchema($('schema-json').value);
+      setError('schema-error', '');
+      hideReadback();
+      renderFields();
+    } catch (e) {
+      setError('schema-error', e.message);
+    }
+  });
+
+  function hideReadback() {
+    show($('readback'), false);
+    $('readback-ok').checked = false;
+    $('entry-seal').disabled = true;
+    state.canonical = null;
+  }
+  for (const id of ['domain-1', 'domain-2']) $(id).addEventListener('input', hideReadback);
+  $('readback-ok').addEventListener('change', () => {
+    $('entry-seal').disabled = !$('readback-ok').checked;
+  });
+
+  $('entry-check').addEventListener('click', async () => {
+    hideReadback();
+    if (state.mode === 'domain') {
+      const a = core.normaliseDomain($('domain-1').value);
+      if (!a.ok) return setError('entry-error', a.error);
+      const b = core.normaliseDomain($('domain-2').value);
+      if (!b.ok) return setError('entry-error', 'Second entry: ' + b.error);
+      if (a.value !== b.value) return setError('entry-error', 'The two entries do not match. Please type the domain carefully in both boxes.');
+      state.canonical = core.domainSecret(a.value);
+      state.readback = a.value;
+    } else {
+      const values = {};
+      for (const sel of $('fields-selects').querySelectorAll('select')) values[sel.dataset.field] = sel.value;
+      const r = await core.normaliseFields(state.schema, values);
+      if (!r.ok) return setError('entry-error', r.error);
+      state.canonical = r.value;
+      state.readback = r.readback;
+    }
+    setError('entry-error', '');
+    $('readback-value').textContent = state.readback;
+    $('readback-deal').textContent = state.dealRef;
+    show($('readback'));
+    $('readback-ok').focus();
+  });
+
+  $('entry-seal').addEventListener('click', async () => {
+    if (!state.canonical || !$('readback-ok').checked) return;
+    state.commitment = await core.createCommitment(state.dealRef, state.canonical);
+    $('my-commit').value = state.commitment.line;
+    lockSection('sec-entry', true);
+    show($('sec-seal'));
+    $('my-commit').focus();
+  });
+
+  /* ------------------------------------------------- 3: fingerprints */
+
+  $('my-commit-copy').addEventListener('click', (e) => copyFrom('my-commit', e.currentTarget));
+  $('opening-download').addEventListener('click', () => {
+    download(`blindmatch-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(state.commitment));
+  });
+
+  $('seal-next').addEventListener('click', () => {
+    if (!$('opening-saved').checked) return setError('seal-error', 'Save your opening first, and tick the box to confirm.');
+    let theirs;
+    try {
+      theirs = core.parseCommitment($('their-commit').value);
+    } catch (e) {
+      return setError('seal-error', e.message);
+    }
+    if (theirs.dealRef !== state.dealRef) {
+      return setError('seal-error', `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}.`);
+    }
+    if (theirs.commitment === state.commitment.commitment) {
+      return setError('seal-error', 'That is your own fingerprint. Paste the one the other side posted.');
+    }
+    setError('seal-error', '');
+    state.theirCommitment = core.formatCommitment(theirs.dealRef, theirs.commitment);
+    $('their-commit').value = state.theirCommitment;
+    lockSection('sec-seal', true);
+    $('my-commit-copy').disabled = false;
+    $('opening-download').disabled = false;
+    showCompare();
+  });
+
+  /* ---------------------------------------------------- 4: compare */
+
+  function refreshLimit() {
+    const st = ledger.status(state.dealRef);
+    let text;
+    if (!st.storageAvailable) {
+      text = 'This browser is not letting the page remember earlier checks, so the one-check limit cannot be tracked here. Please keep to it yourselves.';
+    } else if (st.runs === 0) {
+      text = `Deal ${state.dealRef}: no checks run in this browser yet.`;
+    } else if (st.refused) {
+      text = `Deal ${state.dealRef} has already been checked ${st.runs} times in this browser. No more checks are allowed for this deal.`;
+    } else {
+      text = `Deal ${state.dealRef} has already been checked once in this browser. One retry is allowed, only if you both agree.`;
+    }
+    $('limit-status').textContent = text;
+    show($('retry-row'), st.needsRetryConsent);
+    return st;
+  }
+
+  function showCompare() {
+    show($('sec-compare'));
+    const st = refreshLimit();
+    if (state.role === 'initiator') {
+      $('compare-intro').textContent = 'When the other side is ready, start the comparison. You will send two blocks and receive two.';
+      show($('compare-start'));
+      $('compare-start').disabled = st.refused;
+    } else {
+      $('compare-intro').textContent = 'Wait for the other side to send the first block, then paste it below. You will receive two blocks and send two.';
+      show($('compare-start'), false);
+      if (st.refused) setError('compare-error', 'No more checks are allowed for this deal in this browser.');
+      else beginRun();
+    }
+  }
+
+  $('compare-start').addEventListener('click', () => beginRun());
+
+  function addProgress(text) {
+    const li = doc.createElement('li');
+    li.textContent = text;
+    $('progress').appendChild(li);
+  }
+
+  async function beginRun() {
+    if (state.session) return;
+    setError('compare-error', '');
+    const retryAgreed = $('retry-agreed').checked;
+    if (state.role === 'initiator') {
+      try {
+        ledger.begin(state.dealRef, { retryAgreed });
+      } catch (e) {
+        return setError('compare-error', e.message);
+      }
+      $('compare-start').disabled = true;
+      $('retry-agreed').disabled = true;
+      refreshLimit();
+    }
+    state.session = new core.Session({
+      role: state.role,
+      dealRef: state.dealRef,
+      canonicalSecret: state.canonical,
+      createComparator: themis.createComparator,
+    });
+    let pending = null;
+    state.transport = new ManualTransport({
+      show: (block, info) => {
+        $('out-block').value = block;
+        $('out-label').textContent = `Send this block to the other side (step ${info.step} of ${info.totalSteps})`;
+        show($('out-box'));
+      },
+      ask: (info) =>
+        new Promise((resolve) => {
+          $('in-label').textContent = `Paste the other side's block (step ${info.expectStep} of ${info.totalSteps})`;
+          $('in-block').value = '';
+          $('in-block').disabled = false;
+          $('in-submit').disabled = false;
+          show($('in-box'));
+          pending = resolve;
+        }),
+      error: (message) => {
+        setError('compare-error', message);
+        $('in-block').value = '';
+      },
+      clear: () => {
+        pending = null;
+        show($('in-box'), false);
+      },
+    });
+    $('in-submit').onclick = () => {
+      if (!pending) return;
+      setError('compare-error', '');
+      const r = pending;
+      pending = null;
+      $('in-submit').disabled = true;
+      r($('in-block').value);
+    };
+    try {
+      const result = await runOverTransport(state.session, state.transport, {
+        beforeFirstIncoming: async () => {
+          ledger.begin(state.dealRef, { retryAgreed: $('retry-agreed').checked });
+          $('retry-agreed').disabled = true;
+          refreshLimit();
+        },
+        onProgress: (ev) => addProgress(ev.type === 'sent' ? `Step ${ev.step}: block ready to send.` : `Step ${ev.step}: block received and checked.`),
+      });
+      showResult(result);
+    } catch (e) {
+      setError('compare-error', e.message || String(e));
+      if (e.code === 'limit' || e.code === 'retry-consent') {
+        if (state.session) state.session._destroy();
+        state.session = null;
+        refreshLimit();
+        if (state.role === 'responder' && e.code === 'retry-consent') {
+          addProgress('Tick the retry box if you both agree, then paste the first block again.');
+          $('retry-agreed').disabled = false;
+          beginRun();
+        }
+      } else {
+        addProgress('The run stopped without a result.');
+      }
+    }
+  }
+
+  /* ------------------------------------------------------ 5: result */
+
+  function showResult(result) {
+    state.result = result;
+    state.finishedAt = new Date();
+    const el = $('result-value');
+    el.textContent = result === 'same' ? 'Same' : 'Different';
+    el.className = 'result ' + result;
+    $('result-explain').textContent =
+      result === 'same'
+        ? 'You both entered the same value for this deal.'
+        : 'You entered different values for this deal. Nothing else about the other entry has been revealed.';
+    if (state.role === 'responder') {
+      $('result-explain').textContent += ' Send the last block above to the other side so they see the result too.';
+    }
+    show($('sec-result'));
+  }
+
+  $('record-download').addEventListener('click', () => {
+    const lines = [
+      'BLINDMATCH-RECORD-V1',
+      `deal: ${state.dealRef}`,
+      `run: ${state.session ? state.session.runId : ''}`,
+      `role: ${state.role}`,
+      `result: ${state.result === 'same' ? 'Same' : 'Different'}`,
+      `my fingerprint: ${state.commitment.line}`,
+      `their fingerprint: ${state.theirCommitment}`,
+      `finished: ${state.finishedAt.toISOString()}`,
+      `tool: blindmatch ${core.TOOL_VERSION}, wasm-themis ${THEMIS_VERSION}, wasm sha256 ${themis.wasmSha256}`,
+      '',
+    ];
+    download(`blindmatch-record-${fileSafe(state.dealRef)}.txt`, lines.join('\n'));
+  });
+
+  $('out-copy').addEventListener('click', (e) => copyFrom('out-block', e.currentTarget));
+
+  /* ---------------------------------------------------------- reset */
+
+  $('reset').addEventListener('click', () => {
+    if (state.transport) state.transport.close();
+    state = freshState();
+    for (const id of ['sec-deal', 'sec-entry', 'sec-seal', 'sec-compare']) {
+      lockSection(id, false);
+      for (const el of $(id).querySelectorAll('input, select, textarea, button')) el.disabled = false;
+    }
+    for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block']) $(id).value = '';
+    for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
+    $('entry-seal').disabled = true;
+    $('progress').textContent = '';
+    for (const id of ['deal-error', 'entry-error', 'seal-error', 'compare-error']) setError(id, '');
+    for (const id of ['sec-entry', 'sec-seal', 'sec-compare', 'sec-result', 'sec-reset', 'readback', 'out-box', 'in-box', 'retry-row']) {
+      show($(id), false);
+    }
+    $('deal-ref').focus();
+  });
+
+  /* --------------------------------------------------------- verify */
+
+  $('verify-file').addEventListener('change', () => {
+    const f = $('verify-file').files[0];
+    if (!f) return;
+    if (f.size > 64 * 1024) {
+      $('verify-result').textContent = 'That file is too large to be an opening.';
+      return;
+    }
+    const reader = new win.FileReader();
+    reader.onload = () => {
+      $('verify-opening').value = String(reader.result);
+    };
+    reader.readAsText(f);
+  });
+
+  $('verify-run').addEventListener('click', async () => {
+    const out = $('verify-result');
+    out.className = '';
+    try {
+      const r = await core.verifyOpening($('verify-commit').value, $('verify-opening').value);
+      if (r.valid) {
+        out.className = 'ok-text';
+        out.textContent = `Valid. For deal ${r.dealRef}, this fingerprint was sealed over: ${core.describeSecret(r.secret)}`;
+      } else {
+        out.className = 'error';
+        out.textContent = 'Not valid. ' + r.reason;
+      }
+    } catch (e) {
+      out.className = 'error';
+      out.textContent = e.message;
+    }
+  });
+
+  /* ----------------------------------------------------------- boot */
+
+  lockSection('sec-deal', true);
+  (async () => {
+    const status = $('lib-status');
+    try {
+      const b64 = $('libthemis-wasm').textContent.replace(/\s+/g, '');
+      const bin = win.atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      themis = await loadThemis(bytes);
+      status.textContent = `Ready. Running offline. Themis Secure Comparator (wasm-themis ${themis.version}) loaded, SHA-256 checked.`;
+      status.className = 'status ok';
+      lockSection('sec-deal', false);
+      $('deal-ref').focus();
+    } catch (e) {
+      status.textContent = 'Cannot start: ' + (e.message || String(e));
+      status.className = 'status bad';
+    }
+  })();
+}
+
+module.exports = { start };
