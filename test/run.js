@@ -17,6 +17,7 @@ const EXPECTED = {
   'no-network.test.js': 8,
   'build.test.js': 8,
   'theme.test.js': 5,
+  'mcp.test.js': 8,
 };
 
 (async () => {
