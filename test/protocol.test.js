@@ -2,7 +2,8 @@
 const assert = require('assert');
 const { test } = require('./harness.js');
 const core = require('../src/core.js');
-const { themis, runPair } = require('./helpers.js');
+const { themis, runPair, transportPair } = require('./helpers.js');
+const { runOverTransport } = require('../src/transport.js');
 
 const D = 'domain:example.com';
 const expectCode = (code) => (e) => e instanceof core.BlindmatchError && e.code === code;
@@ -129,25 +130,29 @@ test('copy-paste damage is caught by the check code', async () => {
   assert.strictEqual(B.state, 'new');
 });
 
-/** Run a check, flipping one bit of the payload of one step (with a valid check code). */
+/**
+ * Run a check, flipping one bit of the payload of one step (with a valid check code).
+ * Returns each side's result ('same', 'different' or 'stopped') and check code.
+ */
 async function tamperedRun(secretA, secretB, step, pos) {
+  const { A, B } = await pair(secretA, secretB);
+  const flip = async (s, text) =>
+    s === step
+      ? reencode(text, (m) => {
+          m.payload[pos] ^= 0x01;
+          return m;
+        })
+      : text;
   try {
-    const r = await runPair({
-      secretA,
-      secretB,
-      tamper: (s, text) =>
-        s === step
-          ? reencode(text, (m) => {
-              m.payload[pos] ^= 0x01;
-              return m;
-            })
-          : text,
-    });
-    return [r.a, r.b];
+    const r2 = await B.receive(await flip(1, await A.start()));
+    const r3 = await A.receive(await flip(2, r2.outgoing));
+    const r4 = await B.receive(await flip(3, r3.outgoing));
+    await A.receive(await flip(4, r4.outgoing));
   } catch (e) {
     assert.ok(e instanceof core.BlindmatchError && e.code === 'protocol', String(e));
-    return ['stopped', 'stopped'];
   }
+  const out = (S) => (S.state === 'done' ? S.result : 'stopped');
+  return { a: out(A), b: out(B), codeA: await A.checkCode(), codeB: await B.checkCode() };
 }
 
 test('tampering with any byte of any block never makes different entries look Same', async () => {
@@ -155,7 +160,7 @@ test('tampering with any byte of any block never makes different entries look Sa
   const tally = {};
   for (const step of [1, 2, 3, 4]) {
     for (let pos = 0; pos < core.STEP_PAYLOAD_BYTES[step]; pos++) {
-      const [a, b] = await tamperedRun(D, 'domain:example.org', step, pos);
+      const { a, b } = await tamperedRun(D, 'domain:example.org', step, pos);
       runs++;
       assert.notStrictEqual(a, 'same', `step ${step} byte ${pos}: initiator reported Same`);
       assert.notStrictEqual(b, 'same', `step ${step} byte ${pos}: responder reported Same`);
@@ -166,19 +171,71 @@ test('tampering with any byte of any block never makes different entries look Sa
   console.log(`     ${runs} tampered runs with different entries: ${JSON.stringify(tally)}`);
 });
 
-test('tampering with equal entries is always noticed by at least one side', async () => {
+test('tampering with equal entries never shows Same on both sides, and the check codes always differ', async () => {
   let runs = 0;
   const tally = {};
   for (const step of [1, 2, 3, 4]) {
     for (let pos = 0; pos < core.STEP_PAYLOAD_BYTES[step]; pos += 3) {
-      const [a, b] = await tamperedRun(D, D, step, pos);
+      const r = await tamperedRun(D, D, step, pos);
       runs++;
-      assert.ok(!(a === 'same' && b === 'same'), `step ${step} byte ${pos}: tampering went unnoticed`);
-      tally[`${a}/${b}`] = (tally[`${a}/${b}`] || 0) + 1;
+      assert.ok(!(r.a === 'same' && r.b === 'same'), `step ${step} byte ${pos}: tampering went unnoticed`);
+      // Whenever both sides finish (even if both say Different), reading out the check codes exposes it.
+      if (r.codeA && r.codeB) assert.notStrictEqual(r.codeA, r.codeB, `step ${step} byte ${pos}: check codes matched`);
+      tally[`${r.a}/${r.b}`] = (tally[`${r.a}/${r.b}`] || 0) + 1;
     }
   }
   assert.strictEqual(runs, 64 + 118 + 86 + 32);
   console.log(`     ${runs} tampered runs with equal entries: ${JSON.stringify(tally)}`);
+});
+
+test('an honest run gives both sides the same check code', async () => {
+  const r = await runPair({ secretA: D, secretB: 'domain:example.net' });
+  const a = await r.A.checkCode();
+  assert.match(a, /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  assert.strictEqual(a, await r.B.checkCode());
+  const again = await runPair({ secretA: D, secretB: D });
+  assert.notStrictEqual(await again.A.checkCode(), a, 'codes are per run');
+});
+
+test('a relay running two separate sessions is exposed by the check codes', async () => {
+  // Mallory sits between A and B (for example, the person passing messages on) and runs one
+  // session with each, entering a guess. Even when the guess is right and both see "Same",
+  // A and B see different check codes.
+  const { A, B: MtoA } = await pair(D, D);
+  const { A: MtoB, B } = await pair(D, D);
+  const r2 = await MtoA.receive(await A.start());
+  const r3 = await A.receive(r2.outgoing);
+  const r4 = await MtoA.receive(r3.outgoing);
+  const r5 = await A.receive(r4.outgoing);
+  const s2 = await B.receive(await MtoB.start());
+  const s3 = await MtoB.receive(s2.outgoing);
+  const s4 = await B.receive(s3.outgoing);
+  await MtoB.receive(s4.outgoing);
+  assert.deepStrictEqual([r5.result, s4.result], ['same', 'same']);
+  assert.notStrictEqual(await A.checkCode(), await B.checkCode());
+});
+
+test('if both sides choose "I start", the clash is reported clearly', async () => {
+  const { A } = await pair();
+  const { A: A2 } = await pair();
+  await A.start();
+  const other = await A2.start();
+  await assert.rejects(A.receive(other), expectCode('both-started'));
+});
+
+test('a full run over the transport interface, with mistakes pasted along the way', async () => {
+  const { A, B } = await pair(D, D);
+  const tp = transportPair();
+  const counted = { a: 0, b: 0 };
+  tp.b.inject('not a block'); // a stray paste before the real first block
+  const [ra, rb] = await Promise.all([
+    runOverTransport(A, tp.a, { beforeFirstIncoming: async () => counted.a++ }),
+    runOverTransport(B, tp.b, { beforeFirstIncoming: async () => counted.b++ }),
+  ]);
+  assert.deepStrictEqual([ra, rb], ['same', 'same']);
+  assert.deepStrictEqual(counted, { a: 1, b: 1 });
+  assert.strictEqual(tp.errors.b.length, 1);
+  assert.strictEqual(await A.checkCode(), await B.checkCode());
 });
 
 test('wrong protocol, wrong version and non-blindmatch text are rejected', async () => {

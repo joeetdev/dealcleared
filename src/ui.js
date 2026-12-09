@@ -35,6 +35,8 @@ function start(doc, win) {
       schema: core.parseSchema(core.DEFAULT_SCHEMA),
       canonical: null,
       readback: null,
+      readbackNote: '',
+      checkCode: null,
       commitment: null,
       theirCommitment: null,
       session: null,
@@ -186,6 +188,14 @@ function start(doc, win) {
       if (a.value !== b.value) return setError('entry-error', 'The two entries do not match. Please type the domain carefully in both boxes.');
       state.canonical = core.domainSecret(a.value);
       state.readback = a.value;
+      const notes = [];
+      if (a.dropped) {
+        notes.push(`We ignored "${a.dropped}". Only the domain is compared, so two buyers on the same shared website or platform would count as the Same.`);
+      }
+      if (a.international) {
+        notes.push(`Your entry contains international characters and was converted to the standard form shown above. Make sure the other side enters exactly the same characters.`);
+      }
+      state.readbackNote = notes.join(' ');
     } else {
       const values = {};
       for (const sel of $('fields-selects').querySelectorAll('select')) values[sel.dataset.field] = sel.value;
@@ -193,10 +203,13 @@ function start(doc, win) {
       if (!r.ok) return setError('entry-error', r.error);
       state.canonical = r.value;
       state.readback = r.readback;
+      state.readbackNote = '';
     }
     setError('entry-error', '');
     $('readback-value').textContent = state.readback;
     $('readback-deal').textContent = state.dealRef;
+    $('readback-note').textContent = state.readbackNote;
+    show($('readback-note'), !!state.readbackNote);
     show($('readback'));
     $('readback-ok').focus();
   });
@@ -205,6 +218,9 @@ function start(doc, win) {
     if (!state.canonical || !$('readback-ok').checked) return;
     state.commitment = await core.createCommitment(state.dealRef, state.canonical);
     $('my-commit').value = state.commitment.line;
+    // The typed entry is no longer needed; the read-back still shows what is being checked.
+    $('domain-1').value = '';
+    $('domain-2').value = '';
     lockSection('sec-entry', true);
     show($('sec-seal'));
     $('my-commit').focus();
@@ -288,13 +304,12 @@ function start(doc, win) {
     const retryAgreed = $('retry-agreed').checked;
     if (state.role === 'initiator') {
       try {
-        ledger.begin(state.dealRef, { retryAgreed });
+        ledger.assertAllowed(state.dealRef, { retryAgreed });
       } catch (e) {
         return setError('compare-error', e.message);
       }
       $('compare-start').disabled = true;
       $('retry-agreed').disabled = true;
-      refreshLimit();
     }
     state.session = new core.Session({
       role: state.role,
@@ -344,18 +359,26 @@ function start(doc, win) {
         },
         onProgress: (ev) => addProgress(ev.type === 'sent' ? `Step ${ev.step}: block ready to send.` : `Step ${ev.step}: block received and checked.`),
       });
-      showResult(result);
+      await showResult(result);
     } catch (e) {
-      setError('compare-error', e.message || String(e));
+      const message = e.message || String(e);
+      setError('compare-error', message);
       if (e.code === 'limit' || e.code === 'retry-consent') {
         if (state.session) state.session._destroy();
         state.session = null;
         refreshLimit();
-        if (state.role === 'responder' && e.code === 'retry-consent') {
+        $('retry-agreed').disabled = false;
+        if (state.role === 'initiator') {
+          $('compare-start').disabled = ledger.status(state.dealRef).refused;
+          addProgress('The run was not counted. Tick the retry box if you both agree, then start again.');
+        } else if (e.code === 'retry-consent') {
           addProgress('Tick the retry box if you both agree, then paste the first block again.');
-          $('retry-agreed').disabled = false;
           beginRun();
+          setError('compare-error', message); // beginRun clears errors; keep this one visible
         }
+      } else if (e.code === 'both-started') {
+        if (state.session) state.session._destroy();
+        addProgress('This run was not counted.');
       } else {
         addProgress('The run stopped without a result.');
       }
@@ -364,8 +387,10 @@ function start(doc, win) {
 
   /* ------------------------------------------------------ 5: result */
 
-  function showResult(result) {
+  async function showResult(result) {
     state.result = result;
+    state.checkCode = await state.session.checkCode();
+    $('check-code').textContent = state.checkCode;
     state.finishedAt = new Date();
     const el = $('result-value');
     el.textContent = result === 'same' ? 'Same' : 'Different';
@@ -378,7 +403,7 @@ function start(doc, win) {
       $('result-explain').textContent += ' Send the last block above to the other side so they see the result too.';
     }
     $('result-explain').textContent +=
-      ' Tell each other in the chat which result you each see. If your results differ, a block was damaged or interfered with: treat the check as failed.';
+      ' Now read your check code to each other. If the codes or results differ, a block was changed or relayed on the way: treat the check as failed.';
     show($('sec-result'));
   }
 
@@ -389,6 +414,7 @@ function start(doc, win) {
       `run: ${state.session ? state.session.runId : ''}`,
       `role: ${state.role}`,
       `result: ${state.result === 'same' ? 'Same' : 'Different'}`,
+      `check code: ${state.checkCode}`,
       `my fingerprint: ${state.commitment.line}`,
       `their fingerprint: ${state.theirCommitment}`,
       `finished: ${state.finishedAt.toISOString()}`,
@@ -409,7 +435,12 @@ function start(doc, win) {
       lockSection(id, false);
       for (const el of $(id).querySelectorAll('input, select, textarea, button')) el.disabled = false;
     }
-    for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block']) $(id).value = '';
+    for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block', 'verify-commit', 'verify-opening', 'verify-file']) {
+      $(id).value = '';
+    }
+    for (const id of ['readback-value', 'readback-deal', 'readback-note', 'result-value', 'result-explain', 'check-code', 'verify-result', 'limit-status']) {
+      $(id).textContent = '';
+    }
     for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
     $('entry-seal').disabled = true;
     $('progress').textContent = '';

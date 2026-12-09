@@ -83,8 +83,8 @@ function assertTransport(t) {
  * @param {import('./core.js').Session} session
  * @param {object} transport
  * @param {object} hooks
- *   beforeFirstIncoming(msgText): Promise<void>  called once, before the responder hands the first
- *        valid block to the comparator (used to apply the run limit). May throw to stop.
+ *   beforeFirstIncoming(msgText): Promise<void>  called once, when the first valid incoming block
+ *        arrives and before it reaches the comparator (used to count the run). May throw to stop.
  *   onProgress(event): void  { type: 'sent'|'received', step }
  * @returns {Promise<'same'|'different'>}
  */
@@ -105,21 +105,15 @@ async function runOverTransport(session, transport, hooks = {}) {
       const text = await transport.receive({ dealRef: session.dealRef, expectStep, totalSteps: total });
       let r;
       try {
-        if (firstIncoming && session.role === 'responder' && hooks.beforeFirstIncoming) {
-          // Validate the block fully before the run is counted.
-          const msg = await core.decodeMessage(text);
-          if (msg.dealRef !== session.dealRef) {
-            throw new core.BlindmatchError('wrong-deal', `This block is for deal ${msg.dealRef}, but you are checking deal ${session.dealRef}.`);
-          }
-          if (msg.step !== 1) {
-            throw new core.BlindmatchError('order', `Out of order: expected step 1, but this is step ${msg.step}.`);
-          }
+        if (firstIncoming && hooks.beforeFirstIncoming) {
+          // Check the block fully before the run is counted, so a mistaken paste costs nothing.
+          await session.check(text);
           await hooks.beforeFirstIncoming(text);
         }
         r = await session.receive(text);
         firstIncoming = false;
       } catch (e) {
-        if (session.state === 'failed' || !(e instanceof core.BlindmatchError) || e.code === 'limit' || e.code === 'retry-consent') throw e;
+        if (session.state === 'failed' || !(e instanceof core.BlindmatchError) || e.code === 'limit' || e.code === 'retry-consent' || e.code === 'both-started') throw e;
         transport.reportError(e.message, { dealRef: session.dealRef, expectStep, totalSteps: total });
         continue;
       }

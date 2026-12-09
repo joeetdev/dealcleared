@@ -166,15 +166,26 @@ const TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
  *     ends), total length at most 253, last label alphabetic or punycode.
  */
 function normaliseDomain(input) {
-  let s = String(input == null ? '' : input).normalize('NFC').trim().toLowerCase();
+  const original = String(input == null ? '' : input).normalize('NFC').trim();
+  let s = original.toLowerCase();
   if (!s) return { ok: false, error: 'Enter a website domain, for example example.com.' };
   s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^\/\//, '');
-  s = s.split(/[/?#\\]/)[0];
-  const at = s.lastIndexOf('@');
-  if (at !== -1) s = s.slice(at + 1);
+  const cut = s.search(/[/?#\\]/);
+  // What was dropped after the host (path, query, fragment). Shown in the read-back, because two
+  // different buyers on one shared platform (e.g. example.com/shop-a and example.com/shop-b)
+  // have the same domain.
+  const dropped = cut === -1 ? '' : original.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/^\/\//, '').slice(cut);
+  if (cut !== -1) s = s.slice(0, cut);
+  if (s.includes('@')) {
+    return {
+      ok: false,
+      error: 'That contains "@", like an email address. Enter the website domain only (for example example.com). Note that many different people share an email domain.',
+    };
+  }
   s = s.replace(/:\d*$/, '');
   s = s.replace(/\.+$/, '');
-  if (/[^\x21-\x7e]/.test(s)) {
+  const international = /[^\x21-\x7e]/.test(s);
+  if (international) {
     if (/\s/.test(s)) return { ok: false, error: 'A domain cannot contain spaces.' };
     let host;
     try {
@@ -186,6 +197,16 @@ function normaliseDomain(input) {
     s = host.toLowerCase().replace(/\.+$/, '');
   }
   if (s.startsWith('www.')) s = s.slice(4);
+  if (/(^|\.)xn--/.test(s)) {
+    // Punycode typed directly must be valid punycode: it must survive the standard converter.
+    let check = null;
+    try {
+      check = new URL('http://' + s + '/').hostname;
+    } catch (e) {
+      check = null;
+    }
+    if (check !== s) return { ok: false, error: 'That domain contains an invalid international (xn--) part.' };
+  }
   if (s.length > 253) return { ok: false, error: 'That domain is too long.' };
   const labels = s.split('.');
   if (labels.length < 2) {
@@ -202,7 +223,7 @@ function normaliseDomain(input) {
   if (!TLD_RE.test(labels[labels.length - 1])) {
     return { ok: false, error: 'The last part of the domain (for example ".com") does not look right.' };
   }
-  return { ok: true, value: s };
+  return { ok: true, value: s, dropped, international };
 }
 
 /* --------------------------------------------------------------- fields */
@@ -535,8 +556,8 @@ class RunLedger {
       storageAvailable: this.available,
     };
   }
-  /** Check the policy and, if allowed, record a new run. Throws BlindmatchError if refused. */
-  begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
+  /** Throw BlindmatchError if a new run of this deal is not allowed now. Records nothing. */
+  assertAllowed(dealRef, { retryAgreed = false } = {}) {
     const st = this.status(dealRef);
     if (st.refused) {
       throw new BlindmatchError(
@@ -550,6 +571,11 @@ class RunLedger {
         `Deal ${dealRef} has already been checked once. A second (final) run needs both parties to agree to a retry.`
       );
     }
+    return st;
+  }
+  /** Check the policy and, if allowed, record a new run. Throws BlindmatchError if refused. */
+  begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
+    const st = this.assertAllowed(dealRef, { retryAgreed });
     const all = this._read();
     const prev = all[dealRef] && Array.isArray(all[dealRef].at) ? all[dealRef].at : [];
     all[dealRef] = { count: st.runs + 1, at: prev.concat([now.toISOString()]).slice(-MAX_RUNS_PER_DEAL) };
@@ -592,6 +618,7 @@ class Session {
     this.state = 'new'; // new | waiting | done | failed
     this.expectStep = role === 'initiator' ? 2 : 1;
     this.result = null; // 'same' | 'different'
+    this.transcript = []; // the four blocks, in order, without whitespace
     this.comparator = createComparator();
     this.comparator.append(comparedSecretBytes(dealRef, canonicalSecret));
   }
@@ -602,11 +629,16 @@ class Session {
     this.runId = toHex(randomBytes(RUN_ID_BYTES));
     const payload = this._guard(() => this.comparator.begin());
     this.state = 'waiting';
-    return encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: 1, payload });
+    const block = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: 1, payload });
+    this.transcript.push(block);
+    return block;
   }
 
-  /** Returns { outgoing: string|null, result: 'same'|'different'|null }. */
-  async receive(text) {
+  /**
+   * Fully check an incoming block against this run without touching the comparator.
+   * Returns the decoded message, or throws BlindmatchError (the user can paste again).
+   */
+  async check(text) {
     if (this.state === 'done') throw new BlindmatchError('state', 'This run is finished.');
     if (this.state === 'failed') throw new BlindmatchError('state', 'This run has failed. Start a new run if both of you agree.');
     if (this.role === 'initiator' && this.state === 'new') throw new BlindmatchError('state', 'Start the run first.');
@@ -614,17 +646,40 @@ class Session {
     if (msg.dealRef !== this.dealRef) {
       throw new BlindmatchError('wrong-deal', `This block is for deal ${msg.dealRef}, but you are checking deal ${this.dealRef}.`);
     }
+    if (this.role === 'initiator' && msg.step === 1 && msg.runId !== this.runId) {
+      throw new BlindmatchError(
+        'both-started',
+        'This is the first block of a different run: it looks as if you both chose "I start". Agree in the chat who starts, then both press "Start over".'
+      );
+    }
     if (STEP_SENDER[msg.step] === this.role) {
       throw new BlindmatchError('own-message', `That is your own block (step ${msg.step}). Paste the block the other side sent you.`);
     }
     if (msg.step !== this.expectStep) {
       throw new BlindmatchError('order', `Out of order: expected step ${this.expectStep}, but this is step ${msg.step}.`);
     }
-    if (this.runId === null) {
-      this.runId = msg.runId;
-    } else if (msg.runId !== this.runId) {
+    if (this.runId !== null && msg.runId !== this.runId) {
       throw new BlindmatchError('wrong-run', 'This block belongs to a different run of this deal. Paste the block from the current run.');
     }
+    return msg;
+  }
+
+  /**
+   * Check code: a short hash of all four blocks exactly as this side sent and received them.
+   * Both sides read it out to each other. If anyone changed, replaced or relayed blocks through
+   * a second run, the two codes differ. Available once the run is done.
+   */
+  async checkCode() {
+    if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
+    const h = toHex(await sha256(lengthPrefixed(['blindmatch-check-code-v1'].concat(this.transcript))));
+    return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
+  }
+
+  /** Returns { outgoing: string|null, result: 'same'|'different'|null }. */
+  async receive(text) {
+    const msg = await this.check(text);
+    if (this.runId === null) this.runId = msg.runId;
+    this.transcript.push(String(text).replace(/\s+/g, ''));
     const reply = this._guard(() => this.comparator.proceed(msg.payload));
     let outgoing = null;
     const nextStep = msg.step + 1;
@@ -634,6 +689,7 @@ class Session {
         throw new BlindmatchError('protocol', 'Secure Comparator produced an unexpected reply. The run has been stopped.');
       }
       outgoing = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: nextStep, payload: reply });
+      this.transcript.push(outgoing);
       this.expectStep = nextStep + 1;
     }
     if (nextStep >= TOTAL_STEPS) this._finish();

@@ -2,7 +2,8 @@
 const assert = require('assert');
 const { test } = require('./harness.js');
 const core = require('../src/core.js');
-const { MemoryStorage, runPair } = require('./helpers.js');
+const { MemoryStorage, themis, transportPair } = require('./helpers.js');
+const { runOverTransport } = require('../src/transport.js');
 
 const code = (c) => (e) => e instanceof core.BlindmatchError && e.code === c;
 
@@ -52,16 +53,51 @@ test('the count persists across page loads (same storage)', () => {
   assert.throws(() => new core.RunLedger(s).begin('SFT-001'), code('retry-consent'));
 });
 
-test('the ledger never stores a secret, only deal references and times', async () => {
-  const s = new MemoryStorage();
-  const l = new core.RunLedger(s);
-  l.begin('SFT-001');
-  await runPair({ secretA: 'domain:example.com', secretB: 'domain:example.com' });
-  const dump = s.dump();
-  assert.ok(!dump.includes('example'), dump);
-  const stored = JSON.parse(s.getItem(core.LEDGER_KEY));
-  assert.deepStrictEqual(Object.keys(stored), ['SFT-001']);
-  assert.deepStrictEqual(Object.keys(stored['SFT-001']).sort(), ['at', 'count']);
+/** Run a whole check over the transport interface, counting runs the way the page does. */
+async function ledgerRun(storeA, storeB, { deal = 'SFT-001', secret = 'domain:example.com', retryAgreed = false } = {}) {
+  const t = await themis();
+  const mk = (role) => new core.Session({ role, dealRef: deal, canonicalSecret: secret, createComparator: t.createComparator });
+  const A = mk('initiator');
+  const B = mk('responder');
+  const la = new core.RunLedger(storeA);
+  const lb = new core.RunLedger(storeB);
+  la.assertAllowed(deal, { retryAgreed });
+  const tp = transportPair();
+  return Promise.all([
+    runOverTransport(A, tp.a, { beforeFirstIncoming: async () => la.begin(deal, { retryAgreed }) }),
+    runOverTransport(B, tp.b, { beforeFirstIncoming: async () => lb.begin(deal, { retryAgreed }) }),
+  ]);
+}
+
+test('a full check stores only deal references, counts and times, never the entry', async () => {
+  const sa = new MemoryStorage();
+  const sb = new MemoryStorage();
+  assert.deepStrictEqual(await ledgerRun(sa, sb), ['same', 'same']);
+  for (const s of [sa, sb]) {
+    const dump = s.dump();
+    assert.ok(!dump.includes('example'), dump);
+    const stored = JSON.parse(s.getItem(core.LEDGER_KEY));
+    assert.deepStrictEqual(Object.keys(stored), ['SFT-001']);
+    assert.deepStrictEqual(Object.keys(stored['SFT-001']).sort(), ['at', 'count']);
+    assert.strictEqual(stored['SFT-001'].count, 1);
+  }
+  await assert.rejects(ledgerRun(sa, sb), code('retry-consent'));
+  assert.deepStrictEqual(await ledgerRun(sa, sb, { retryAgreed: true }), ['same', 'same']);
+  await assert.rejects(ledgerRun(sa, sb, { retryAgreed: true }), code('limit'));
+});
+
+test('starting a run that never gets a reply does not use up a check', async () => {
+  const t = await themis();
+  const s = new core.RunLedger(new MemoryStorage());
+  const A = new core.Session({ role: 'initiator', dealRef: 'SFT-001', canonicalSecret: 'domain:example.com', createComparator: t.createComparator });
+  const tp = transportPair();
+  s.assertAllowed('SFT-001');
+  runOverTransport(A, tp.a, { beforeFirstIncoming: async () => s.begin('SFT-001') });
+  await new Promise((r) => setTimeout(r, 50));
+  tp.a.inject('rubbish'); // an invalid paste is not counted either
+  await new Promise((r) => setTimeout(r, 50));
+  assert.strictEqual(s.runs('SFT-001'), 0);
+  A._destroy();
 });
 
 test('unavailable storage is reported, not fatal', () => {
