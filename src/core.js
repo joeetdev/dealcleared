@@ -12,7 +12,7 @@
  * it only frames the input and the messages.
  */
 
-const TOOL_VERSION = '1.1.0';
+const TOOL_VERSION = '1.2.0';
 const PROTOCOL = 'DEALCLEARED';
 const PROTOCOL_VERSION = 'v1';
 const SECRET_DOMAIN = 'dealcleared-match-secret-v1';
@@ -750,6 +750,145 @@ async function decodeMessage(text) {
   return { dealRef, runId: run[1], step, payload };
 }
 
+/* --------------------------------------------------- deal references */
+
+/**
+ * The built-in word list for generated deal references: 256 short, plain words, so one random byte
+ * picks one word with no bias.
+ * @type {readonly string[]}
+ */
+const REF_WORDS = Object.freeze([
+  'amber', 'anchor', 'apple', 'arch', 'arrow', 'aspen', 'atlas', 'autumn', 'badge', 'bamboo', 'banner', 'barley',
+  'basil', 'beacon', 'beech', 'berry', 'birch', 'bison', 'blossom', 'bluff', 'bolt', 'bramble', 'brass', 'breeze',
+  'brick', 'bridge', 'brook', 'bronze', 'cabin', 'cactus', 'canal', 'candle', 'canyon', 'cape', 'carbon', 'cargo',
+  'cedar', 'cello', 'chalk', 'cherry', 'chess', 'cider', 'citrus', 'clay', 'cliff', 'clover', 'cobalt', 'comet',
+  'copper', 'coral', 'cotton', 'crane', 'crater', 'creek', 'crest', 'crystal', 'cypress', 'daisy', 'delta', 'denim',
+  'desert', 'dock', 'dolphin', 'drift', 'dune', 'eagle', 'echo', 'elder', 'elm', 'ember', 'emerald', 'engine',
+  'fable', 'falcon', 'fern', 'ferry', 'field', 'fig', 'flint', 'forest', 'fossil', 'fountain', 'fox', 'frost',
+  'garden', 'garnet', 'gate', 'glacier', 'glade', 'granite', 'grape', 'gravel', 'grove', 'gull', 'harbour',
+  'harvest', 'hazel', 'heath', 'heron', 'hill', 'holly', 'honey', 'horizon', 'iris', 'island', 'ivory', 'jade',
+  'jasmine', 'juniper', 'kayak', 'kettle', 'kite', 'lagoon', 'lake', 'lantern', 'larch', 'lark', 'laurel', 'lava',
+  'lemon', 'lily', 'linen', 'lotus', 'lunar', 'maple', 'marble', 'meadow', 'mesa', 'mint', 'mist', 'moss',
+  'mountain', 'needle', 'nest', 'nickel', 'north', 'nutmeg', 'oak', 'oasis', 'ocean', 'olive', 'onyx', 'opal',
+  'orbit', 'orchard', 'otter', 'owl', 'paddle', 'palm', 'panda', 'paper', 'pebble', 'pepper', 'pier', 'pilot',
+  'pine', 'planet', 'plum', 'polar', 'pond', 'poppy', 'prairie', 'quartz', 'quill', 'rain', 'raven', 'reed', 'reef',
+  'ridge', 'river', 'robin', 'rocket', 'rose', 'ruby', 'saffron', 'sage', 'sail', 'salmon', 'sand', 'sapphire',
+  'satin', 'shell', 'shore', 'silver', 'slate', 'sparrow', 'spruce', 'star', 'stone', 'storm', 'summit', 'sun',
+  'swan', 'tango', 'teal', 'thistle', 'thunder', 'tide', 'timber', 'topaz', 'tower', 'trail', 'tulip', 'tundra',
+  'valley', 'velvet', 'violet', 'walnut', 'wave', 'willow', 'wind', 'winter', 'wren', 'yacht', 'zephyr', 'basin',
+  'canopy', 'cove', 'dawn', 'dusk', 'feather', 'glow', 'hollow', 'jetty', 'kestrel', 'marsh', 'moon', 'nova',
+  'pearl', 'prism', 'quiet', 'rapid', 'seed', 'spark', 'spring', 'stream', 'tiger', 'torch', 'upland', 'vapour',
+  'vista', 'wharf', 'wild', 'acorn', 'bay', 'cloud', 'dew', 'grain', 'hawk', 'inlet', 'knot', 'leaf', 'loom',
+  'mango', 'meteor', 'oat',
+]);
+
+/**
+ * A new deal reference: three random words and two random digits, e.g. "MAPLE-RIVER-COBALT-42".
+ * Random from crypto.getRandomValues (randomBytes), never from user input. 256^3 x 100 is about
+ * 1.7 billion references, so two checks almost never share one by chance.
+ * @param {(n: number) => Uint8Array} [rand] source of random bytes (for tests; defaults to randomBytes)
+ * @returns {string}
+ */
+function generateDealRef(rand = randomBytes) {
+  const b = rand(3);
+  if (!(b instanceof Uint8Array) || b.length !== 3 || REF_WORDS.length !== 256) throw new Error('Could not make a reference.');
+  let n;
+  // Rejection sampling: a byte under 200 maps evenly onto 00 to 99.
+  do {
+    n = rand(1)[0];
+  } while (n >= 200);
+  const words = [REF_WORDS[b[0]], REF_WORDS[b[1]], REF_WORDS[b[2]]];
+  return `${words.join('-')}-${String(n % 100).padStart(2, '0')}`.toUpperCase();
+}
+
+/**
+ * How a deal reference is shown to people: lower case, which reads more easily.
+ * @param {string} dealRef
+ * @returns {string}
+ */
+function displayDealRef(dealRef) {
+  return String(dealRef).toLowerCase();
+}
+
+/* ------------------------------------------------------- chat messages */
+
+const KIND_PREFIX = 'DEALCLEARED-KIND';
+
+/**
+ * The text a person copies into a chat. One message per step. It carries the block of that step,
+ * and on steps 1 and 2 also the sender's sealed fingerprint, so the fingerprints are exchanged
+ * inside the check and the person never handles them separately. Steps 1 and 2 both arrive before
+ * either side can learn the result (the responder learns it from step 3, the initiator from step 4),
+ * so each side has posted its fingerprint before it learns anything.
+ *
+ * Layout (all whitespace is ignored when reading, so a chat app may wrap the lines):
+ *   one plain sentence for the person who receives it
+ *   [DEALCLEARED-KIND|LIST|<schema fingerprint>]   only when the check compares list choices
+ *   [DEALCLEARED-COMMIT-V1|<deal ref>|<64 hex>]    steps 1 and 2
+ *   DEALCLEARED|v1|<deal ref>|run=...|step=<n>/4|...|chk=...
+ *
+ * @param {{block: string, commitmentLine?: string|null, listFingerprint?: string|null}} m
+ * @returns {string}
+ */
+function formatChatMessage({ block, commitmentLine = null, listFingerprint = null }) {
+  const step = /\|step=([1-4])\/4\|/.exec(block);
+  if (!step) throw new MatchError('malformed', 'Internal error: not a block.');
+  const n = Number(step[1]);
+  const lead = {
+    1: 'DealCleared check. Open dealcleared.com/match, choose "I have received a check" and paste this whole message.',
+    2: 'DealCleared check, my reply. Paste this whole message into your open check.',
+    3: 'DealCleared check, step 3. Paste this whole message into your open check.',
+    4: 'DealCleared check, last step. Paste this whole message into your open check to see the result.',
+  }[n];
+  const lines = [lead];
+  if (listFingerprint) lines.push(`${KIND_PREFIX}|LIST|${listFingerprint}`);
+  if (commitmentLine) lines.push(commitmentLine);
+  lines.push(block);
+  return lines.join('\n');
+}
+
+/**
+ * Read a pasted chat message: find the block, and the sealed fingerprint and list marker if any.
+ * Throws MatchError in plain words when it is not a usable message.
+ * @param {unknown} text
+ * @returns {Promise<{step: number, dealRef: string, runId: string, block: string,
+ *   commitment: {dealRef: string, commitment: string}|null, listFingerprint: string|null}>}
+ */
+async function parseChatMessage(text) {
+  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  if (!t) throw new MatchError('empty', 'Paste the message they sent you.');
+  const at = t.indexOf(PROTOCOL + '|v');
+  if (at === -1) {
+    throw new MatchError('not-dealcleared', 'That is not a DealCleared message. Copy their whole message and paste it again.');
+  }
+  const block = t.slice(at);
+  let msg;
+  try {
+    msg = await decodeMessage(block);
+  } catch (e) {
+    if (e instanceof MatchError && e.code === 'several') {
+      throw new MatchError('several', 'That holds more than one message. Paste only their newest message.');
+    }
+    throw new MatchError(e instanceof MatchError ? e.code : 'malformed', 'Part of the message is missing or changed. Copy their whole message again and paste it.');
+  }
+  const head = t.slice(0, at);
+  /** @type {{dealRef: string, commitment: string}|null} */
+  let commitment = null;
+  const cm = [...head.matchAll(/DEALCLEARED-COMMIT-V1\|[A-Z0-9_-]{1,64}\|[0-9a-fA-F]{64}(?![0-9a-f])/g)];
+  if (cm.length > 1) throw new MatchError('several', 'That holds more than one message. Paste only their newest message.');
+  if (cm.length === 1) {
+    commitment = parseCommitment(cm[0][0]);
+    if (commitment.dealRef !== msg.dealRef) {
+      throw new MatchError('malformed', 'Part of the message is missing or changed. Copy their whole message again and paste it.');
+    }
+  }
+  const km = /DEALCLEARED-KIND\|LIST\|([0-9a-f]{16})/.exec(head);
+  if ((msg.step === 1 || msg.step === 2) && !commitment) {
+    throw new MatchError('no-commitment', 'Part of the message is missing. Copy their whole message, from the first line to the last, and paste it again.');
+  }
+  return { step: msg.step, dealRef: msg.dealRef, runId: msg.runId, block, commitment, listFingerprint: km ? km[1] : null };
+}
+
 /* ------------------------------------------------------------ run limit */
 
 /**
@@ -1085,6 +1224,11 @@ module.exports = {
   sha256,
   lengthPrefixed,
   normaliseDealRef,
+  REF_WORDS,
+  generateDealRef,
+  displayDealRef,
+  formatChatMessage,
+  parseChatMessage,
   normaliseDomain,
   punycodeDecodeLabel,
   displayDomain,

@@ -1,7 +1,7 @@
 # Vendored code
 
 This folder holds the only third-party files in DealCleared Match: the Themis cryptography library
-and, for the Ellul Solutions theme only, the Source Sans 3 font. Each is copied byte for byte from
+and two fonts: Geist for the neutral theme and Source Sans 3 for the Ellul Solutions theme. Each is copied byte for byte from
 its official release and is never edited.
 
 ## wasm-themis 0.15.0 (Themis by Cossack Labs, Apache-2.0)
@@ -59,6 +59,33 @@ file system or sockets are used. They are also blocked by the page's Content-Sec
 (`connect-src 'none'`). `test/no-network.test.js` pins the exact number of these occurrences, and
 runs a full comparison from each release file with every network API replaced by a trap
 that records any call. The test expects zero calls.
+
+## Geist 1.9.2 (Vercel, SIL Open Font License 1.1)
+
+Used only by the neutral theme (`dealcleared-match.html`), where it is embedded in the page as a
+`data:` URL. It is never loaded from a font service or CDN.
+
+| | |
+|---|---|
+| Package | `geist` (npm) |
+| Version | `1.9.2` (exact, pinned) |
+| Tarball | https://registry.npmjs.org/geist/-/geist-1.9.2.tgz |
+| Tarball SHA-256 | `febc71ab4c9c06b9085f5e8be83847d91510dbef89b57fe8d45fce911a6ac271` |
+| File used | `package/dist/fonts/geist-sans/Geist-Variable.woff2` (variable font, weights 100 to 900) |
+| Licence | SIL Open Font License 1.1: `geist-1.9.2/OFL.txt`, which is the package's `LICENSE.txt` |
+
+SHA-256 of both files is in `geist-1.9.2.sha256`. The build refuses to run if either differs, and
+the tests check that the font embedded in the neutral release file is exactly this file.
+
+### Check it yourself
+
+```sh
+curl -LO https://registry.npmjs.org/geist/-/geist-1.9.2.tgz
+sha256sum geist-1.9.2.tgz   # expect febc71ab…c271
+tar -xzf geist-1.9.2.tgz package/dist/fonts/geist-sans/Geist-Variable.woff2 package/LICENSE.txt
+cmp package/dist/fonts/geist-sans/Geist-Variable.woff2 vendor/geist-1.9.2/Geist-Variable.woff2 && echo identical
+cmp package/LICENSE.txt vendor/geist-1.9.2/OFL.txt && echo "OFL identical"
+```
 
 ## Source Sans 3, release 3.052R (Adobe, SIL Open Font License 1.1)
 

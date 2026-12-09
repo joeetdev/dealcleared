@@ -1,43 +1,51 @@
 // @ts-check
 'use strict';
 /**
- * Browser user interface. All state lives in memory in this page. Only the run counter
- * (deal references and times, never secrets) is written to localStorage.
+ * Browser user interface: one message at a time.
+ *
+ *   Start a check:          type the buyer, confirm, send the invite (1), paste their reply (2),
+ *                           send message 3, paste message 4, see the result.
+ *   I have received a check: paste the invite (1), type the buyer, confirm, send the reply (2),
+ *                           paste message 3, see the result, send message 4.
+ *
+ * The deal reference is generated here from random words (core.generateDealRef), never typed. The
+ * sealed fingerprints travel inside messages 1 and 2. All state lives in memory in this page. Only
+ * the run counter (deal references and times, never an entry) is written to localStorage.
+ * Every way of sending hands text to an app the person chooses; the page itself sends nothing.
  */
 
 const core = require('./core.js');
 const { loadThemis, THEMIS_VERSION } = require('./themis.js');
-const { ManualTransport, runOverTransport } = require('./transport.js');
+const { encodeQr, qrPath } = require('./qr.js');
 
 /**
  * @typedef {import('./core.js').Role} Role
- * @typedef {{
- *   dealRef: string,
- *   role: Role,
- *   mode: string,
- *   schema: import('./core.js').Schema,
- *   canonical: string|null,
- *   readback: string,
- *   readbackNote: string,
- *   checkCode: string|null,
- *   commitment: import('./core.js').Commitment|null,
- *   theirCommitment: string|null,
- *   session: import('./core.js').Session|null,
- *   transport: ManualTransport|null,
- *   result: import('./core.js').Result|null,
- *   finishedAt: Date|null
- * }} UiState
+ * @typedef {Awaited<ReturnType<typeof core.parseChatMessage>>} Parsed
  */
 
+/** The address a "Share as link" link opens. The message rides after "#", which is never sent. */
+const LINK_BASE = 'https://dealcleared.com/match#m=';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 /**
- * A value the page flow guarantees is set by now (for example, the commitment after sealing).
+ * A value the page flow guarantees is set by now.
  * @template T
  * @param {T|null|undefined} v
  * @returns {T}
  */
 function must(v) {
-  if (v == null) throw new Error('Internal error: a step was skipped. Please start over.');
+  if (v == null) throw new Error('Something went wrong. Press Cancel and start again.');
   return v;
+}
+
+/** @param {string} s */
+function toB64Url(s) {
+  return core.toBase64Url(new TextEncoder().encode(s));
+}
+
+/** @param {string} s */
+function fromB64Url(s) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(core.fromBase64Url(s));
 }
 
 /**
@@ -52,139 +60,210 @@ function start(doc, win) {
   const show = (el, on = true) => {
     el.hidden = !on;
   };
-  /** @type {(id: string, msg?: string) => void} */
-  const setError = (id, msg) => {
-    const el = $(id);
-    el.textContent = msg || '';
-    show(el, !!msg);
-  };
-  /** @type {(name: string) => string|null} */
-  const radio = (name) => {
-    const el = /** @type {HTMLInputElement|null} */ (doc.querySelector(`input[name="${name}"]:checked`));
-    return el ? el.value : null;
+  const VIEWS = ['view-home', 'view-entry', 'view-confirm', 'view-result', 'view-send', 'view-paste', 'view-done', 'link-confirm'];
+  /** Show exactly these views, in page order. @param {string[]} ids */
+  const views = (ids) => {
+    for (const id of VIEWS) show($(id), ids.includes(id));
   };
 
   const ledger = new core.RunLedger();
   /** @type {import('./themis.js').Themis|null} */
   let themis = null;
-  let state = freshState();
+  let schema = core.parseSchema(core.DEFAULT_SCHEMA);
+  let state = fresh();
 
-  /** @returns {UiState} */
-  function freshState() {
+  function fresh() {
     return {
+      /** @type {Role|null} */
+      role: /** @type {Role|null} */ (null),
       dealRef: '',
-      role: 'initiator', // always chosen again in step 1 before it is used
+      retryAgreed: false,
       mode: 'domain',
-      schema: core.parseSchema(core.DEFAULT_SCHEMA),
-      canonical: null,
-      readback: '',
-      readbackNote: '',
-      checkCode: null,
-      commitment: null,
-      theirCommitment: null,
-      session: null,
-      transport: null,
-      result: null,
-      finishedAt: null,
+      /** @type {string|null} */
+      listFingerprint: /** @type {string|null} */ (null),
+      /** @type {string|null} */
+      canonical: /** @type {string|null} */ (null),
+      /** @type {import('./core.js').Commitment|null} */
+      commitment: /** @type {import('./core.js').Commitment|null} */ (null),
+      /** @type {string|null} */
+      theirCommitment: /** @type {string|null} */ (null),
+      /** @type {Parsed|null} the invite a receiver pasted, waiting for the entry */
+      invite: /** @type {Parsed|null} */ (null),
+      /** @type {import('./core.js').Session|null} */
+      session: /** @type {import('./core.js').Session|null} */ (null),
+      /** the step of the next message this side expects to paste */
+      expect: 0,
+      /** @type {import('./core.js').Result|null} */
+      result: /** @type {import('./core.js').Result|null} */ (null),
+      /** @type {string|null} */
+      checkCode: /** @type {string|null} */ (null),
+      /** @type {Date|null} */
+      finishedAt: /** @type {Date|null} */ (null),
+      outgoing: '',
+      outStep: 0,
     };
   }
 
   /* ------------------------------------------------------------ helpers */
 
+  /** @type {number|undefined} */
+  let toastTimer;
+  /** @param {string} text */
+  function toast(text) {
+    const t = $('toast');
+    t.textContent = text;
+    show(t);
+    t.classList.remove('in');
+    void t.offsetWidth;
+    t.classList.add('in');
+    win.clearTimeout(toastTimer);
+    toastTimer = win.setTimeout(() => show(t, false), 2200);
+  }
+
+  /** @param {number} step 0 hides the bar @param {string} [text] */
+  function progress(step, text) {
+    show($('progress'), step > 0);
+    $('progress-fill').style.width = `${(step / 4) * 100}%`;
+    $('progress-text').textContent = step > 0 ? `Step ${step} of 4${text ? ': ' + text : ''}` : '';
+  }
+
   /** @param {string} filename @param {string} text */
   function download(filename, text) {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-    const url = win.URL.createObjectURL(blob);
+    openUrl(win.URL.createObjectURL(blob), filename);
+  }
+
+  /**
+   * Hand a URL to the browser: a blob: URL of a file made in this page (a local download) or a
+   * mailto: address (the person's own mail app). Never a network address.
+   * @param {string} url @param {string} [filename]
+   */
+  function openUrl(url, filename) {
+    if (!/^(blob:|mailto:)/.test(url)) throw new Error('Not a local URL.');
     const a = doc.createElement('a');
-    a.href = url; // offline-ok: blob: URL of a file created in this page, for a local download
-    a.download = filename;
+    a.href = url; // offline-ok: only a blob: URL of a file made in this page, or a mailto: address
+    if (filename) a.download = filename;
     doc.body.appendChild(a);
     a.click();
     a.remove();
-    win.setTimeout(() => win.URL.revokeObjectURL(url), 10000);
+    if (url.startsWith('blob:')) win.setTimeout(() => win.URL.revokeObjectURL(url), 10000);
   }
 
-  /** @param {string} textareaId @param {HTMLButtonElement} button */
-  async function copyFrom(textareaId, button) {
-    const ta = $(textareaId);
-    let ok = false;
+  /** @param {string} text @returns {Promise<boolean>} */
+  async function copyText(text) {
     try {
       if (win.navigator.clipboard && win.navigator.clipboard.writeText) {
-        await win.navigator.clipboard.writeText(ta.value);
-        ok = true;
+        await win.navigator.clipboard.writeText(text);
+        return true;
       }
+    } catch (e) {
+      /* fall back below */
+    }
+    const ta = $('out-msg');
+    const old = ta.value;
+    ta.value = text;
+    ta.focus();
+    ta.select();
+    let ok;
+    try {
+      ok = doc.execCommand('copy');
     } catch (e) {
       ok = false;
     }
-    if (!ok) {
-      ta.focus();
-      ta.select();
-      try {
-        ok = doc.execCommand('copy');
-      } catch (e) {
-        ok = false;
-      }
-    }
-    const old = button.textContent;
-    button.textContent = ok ? 'Copied' : 'Select and copy';
-    win.setTimeout(() => {
-      button.textContent = old;
-    }, 1500);
+    ta.value = old;
+    return ok;
   }
 
   /** @param {string} s */
   function fileSafe(s) {
-    return s.replace(/[^A-Za-z0-9_-]/g, '_');
+    return s.replace(/[^A-Za-z0-9_-]/g, '_').toLowerCase();
   }
 
-  /** @param {string} id @param {boolean} locked */
-  function lockSection(id, locked) {
-    for (const el of $(id).querySelectorAll('input, select, textarea, button')) {
-      if (el.id === 'reset') continue;
-      if (locked) {
-        el.dataset.wasDisabled = el.disabled ? '1' : '';
-        el.disabled = true;
-      } else {
-        el.disabled = el.dataset.wasDisabled === '1';
+  const shown = () => core.displayDealRef(state.dealRef);
+
+  function refreshDetails() {
+    $('d-ref').textContent = state.dealRef ? shown() : 'none yet';
+    $('my-commit').textContent = state.commitment ? state.commitment.line : 'none yet';
+    $('their-commit').textContent = state.theirCommitment || 'none yet';
+    $('opening-download').disabled = !state.commitment;
+    $('record-download').disabled = !state.result;
+    $('use-list').disabled = !!state.role;
+  }
+
+  /* ----------------------------------------------------- the two paths */
+
+  function goHome() {
+    if (state.session) state.session._destroy();
+    state = fresh();
+    wipeInputs();
+    views(['view-home']);
+    progress(0);
+    show($('reset'), false);
+    refreshDetails();
+    $('go-start').focus();
+  }
+
+  function wipeInputs() {
+    for (const id of ['domain', 'out-msg', 'in-msg', 'in-file', 'in-scan']) $(id).value = '';
+    $('fields-selects').textContent = '';
+    for (const id of ['readback-value', 'readback-note', 'result-value', 'result-explain', 'check-code', 'entry-error', 'done-text']) $(id).textContent = '';
+    for (const id of ['entry-error', 'readback-note', 'in-error-box', 'codes-ok', 'codes-warn', 'out-qr-box', 'entry-note']) show($(id), false);
+    $('out-qr-svg').textContent = '';
+    $('out-qr').setAttribute('aria-expanded', 'false');
+  }
+
+  /** Start a check with a fresh random reference. @param {{retry?: boolean}} [o] */
+  async function startCheck(o = {}) {
+    if (!o.retry) {
+      const keepMode = $('use-list').checked;
+      state = fresh();
+      state.mode = keepMode ? 'fields' : 'domain';
+      for (let i = 0; i < 5; i++) {
+        state.dealRef = core.generateDealRef();
+        if (ledger.runs(state.dealRef) === 0) break;
       }
     }
+    state.role = 'initiator';
+    wipeInputs();
+    show($('reset'));
+    if (o.retry) {
+      $('entry-note').textContent = `Last try of check ${shown()}. Type the buyer again, carefully.`;
+      show($('entry-note'));
+    }
+    await showEntry();
   }
 
-  /* ------------------------------------------------------- 1: the deal */
+  function receiveCheck() {
+    state = fresh();
+    state.role = 'responder';
+    state.expect = 1;
+    wipeInputs();
+    show($('reset'));
+    askPaste();
+  }
 
-  $('deal-next').addEventListener('click', () => {
-    const d = core.normaliseDealRef($('deal-ref').value);
-    if (!d.ok) return setError('deal-error', d.error);
-    const role = radio('role');
-    if (!role) return setError('deal-error', 'Choose who starts. Agree this with the other side in the chat.');
-    const mode = radio('mode') || 'domain';
-    const used = ledger.status(d.value);
-    if (used.refused) {
-      return setError(
-        'deal-error',
-        `Deal ${d.value} has already been checked ${used.runs} times in this browser, which is the limit (one check and one agreed retry). Agree a new deal reference only if this is genuinely a different deal.`
-      );
+  /* ---------------------------------------------------------- the entry */
+
+  async function showEntry() {
+    if (state.mode === 'fields') {
+      if (state.listFingerprint && state.listFingerprint !== (await core.schemaFingerprint(schema))) {
+        return pasteError('This check compares choices from a list you do not have. Ask them for the list, then load it under Details.', 'Back to start', goHome);
+      }
+      renderFields();
     }
-    setError('deal-error', '');
-    state.dealRef = d.value;
-    state.role = role === 'responder' ? 'responder' : 'initiator';
-    state.mode = mode;
-    $('deal-ref').value = d.value;
-    lockSection('sec-deal', true);
-    show($('entry-domain'), mode === 'domain');
-    show($('entry-fields'), mode === 'fields');
-    if (mode === 'fields') renderFields();
-    show($('sec-entry'));
-    show($('sec-reset'));
-    (mode === 'domain' ? $('domain-1') : $('sec-entry')).focus();
-  });
+    show($('entry-domain'), state.mode === 'domain');
+    show($('entry-fields'), state.mode === 'fields');
+    $('h-entry').textContent = state.mode === 'domain' ? 'Which buyer?' : 'Your choices';
+    views(['view-entry']);
+    progress(1, 'enter the buyer');
+    refreshDetails();
+    (state.mode === 'domain' ? $('domain') : $('view-entry')).focus();
+  }
 
-  /* ------------------------------------------------------ 2: the entry */
-
-  async function renderFields() {
+  function renderFields() {
     const box = $('fields-selects');
     box.textContent = '';
-    for (const f of state.schema.fields) {
+    for (const f of schema.fields) {
       const label = doc.createElement('label');
       label.htmlFor = 'field-' + f.id;
       label.textContent = f.label;
@@ -201,316 +280,495 @@ function start(doc, win) {
         opt.textContent = o;
         sel.appendChild(opt);
       }
-      sel.addEventListener('change', hideReadback);
       box.appendChild(label);
       box.appendChild(sel);
     }
-    $('schema-title').textContent = state.schema.title;
-    $('schema-fp').textContent = await core.schemaFingerprint(state.schema);
-    if (!$('schema-json').value) $('schema-json').value = JSON.stringify(core.DEFAULT_SCHEMA, null, 2);
   }
 
-  $('schema-apply').addEventListener('click', () => {
-    try {
-      state.schema = core.parseSchema($('schema-json').value);
-      setError('schema-error', '');
-      hideReadback();
-      renderFields();
-    } catch (e) {
-      setError('schema-error', e.message);
-    }
-  });
-
-  function hideReadback() {
-    show($('readback'), false);
-    $('readback-ok').checked = false;
-    $('entry-seal').disabled = true;
-    state.canonical = null;
-  }
-  for (const id of ['domain-1', 'domain-2']) $(id).addEventListener('input', hideReadback);
-  $('readback-ok').addEventListener('change', () => {
-    $('entry-seal').disabled = !$('readback-ok').checked;
-  });
+  /** @param {string} msg */
+  const entryError = (msg) => {
+    $('entry-error').textContent = msg;
+    show($('entry-error'), !!msg);
+  };
 
   $('entry-check').addEventListener('click', async () => {
-    hideReadback();
+    entryError('');
+    let readback;
+    let note = '';
     if (state.mode === 'domain') {
-      const a = core.normaliseDomain($('domain-1').value);
-      if (!a.ok) return setError('entry-error', a.error);
-      const b = core.normaliseDomain($('domain-2').value);
-      if (!b.ok) return setError('entry-error', 'Second entry: ' + b.error);
-      if (a.value !== b.value) return setError('entry-error', 'The two entries do not match. Please type the domain carefully in both boxes.');
+      const a = core.normaliseDomain($('domain').value);
+      if (!a.ok) return entryError(a.error);
       state.canonical = core.domainSecret(a.value);
-      state.readback = core.displayDomain(a);
-      const notes = [];
+      readback = core.displayDomain(a);
       if (a.dropped) {
-        notes.push(
-          `We ignored "${a.dropped}": only ${a.value} is compared. If ${a.value} is a shared site (a social network, marketplace, listings site or webmail), ` +
-            `every buyer on it would count as the Same. In that case, start over and enter the buyer's own website instead.`
-        );
+        note = `Only ${a.value} is compared, not "${a.dropped}". If ${a.value} is a shared site (social network, marketplace or webmail), every buyer on it would count as the Same. Then change it to the buyer's own website.`;
       }
       if (a.international) {
-        notes.push(
-          `This is an international domain name. It is shown as ${a.unicode} and compared in its standard form, ${a.value}. ` +
-            'Letters from other alphabets can look identical (for example Latin "a" and Cyrillic "а"), so check carefully that this is the address you mean. Do not post it in the chat.'
-        );
+        note += (note ? ' ' : '') + `International address: shown as ${a.unicode}, compared as ${a.value}. Letters from other alphabets can look the same, so check it carefully.`;
       }
-      state.readbackNote = notes.join(' ');
     } else {
       /** @type {Record<string, string>} */
       const values = {};
       for (const sel of $('fields-selects').querySelectorAll('select')) values[sel.dataset.field] = sel.value;
-      const r = await core.normaliseFields(state.schema, values);
-      if (!r.ok) return setError('entry-error', r.error);
+      const r = await core.normaliseFields(schema, values);
+      if (!r.ok) return entryError(r.error);
       state.canonical = r.value;
-      state.readback = r.readback;
-      state.readbackNote = '';
+      readback = r.readback;
     }
-    setError('entry-error', '');
-    $('readback-value').textContent = state.readback;
-    $('readback-deal').textContent = state.dealRef;
-    $('readback-note').textContent = state.readbackNote;
-    $('readback-note').className = state.mode === 'domain' && /We ignored/.test(state.readbackNote) ? 'note warn' : 'note';
-    show($('readback-note'), !!state.readbackNote);
-    show($('readback'));
-    $('readback-ok').focus();
+    $('readback-value').textContent = readback;
+    $('readback-note').textContent = note;
+    $('readback-note').className = note && /every buyer/.test(note) ? 'note warn' : 'note';
+    show($('readback-note'), !!note);
+    views(['view-confirm']);
+    $('entry-confirm').focus();
   });
 
-  $('entry-seal').addEventListener('click', async () => {
-    if (!state.canonical || !$('readback-ok').checked) return;
-    state.commitment = await core.createCommitment(state.dealRef, state.canonical);
-    $('my-commit').value = must(state.commitment).line;
-    // The typed entry is no longer needed; the read-back still shows what is being checked.
-    $('domain-1').value = '';
-    $('domain-2').value = '';
-    lockSection('sec-entry', true);
-    show($('sec-seal'));
-    $('my-commit').focus();
+  $('domain').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === 'Enter') $('entry-check').click();
+  });
+  $('entry-change').addEventListener('click', () => {
+    state.canonical = null;
+    views(['view-entry']);
+    $('domain').focus();
   });
 
-  /* ------------------------------------------------- 3: fingerprints */
-
-  $('my-commit-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('my-commit', /** @type {HTMLButtonElement} */ (e.currentTarget)));
-  $('opening-download').addEventListener('click', () => {
-    download(`dealcleared-proof-PRIVATE-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
-    $('opening-saved').disabled = false;
-  });
-
-  $('seal-next').addEventListener('click', () => {
-    if (!$('opening-saved').checked) return setError('seal-error', 'Download your proof file first, keep it somewhere safe, and tick the box to confirm.');
-    let theirs;
+  $('entry-confirm').addEventListener('click', async () => {
     try {
-      theirs = core.parseCommitment($('their-commit').value);
+      await afterEntry();
     } catch (e) {
-      return setError('seal-error', e.message);
+      stopWith(e);
     }
-    if (theirs.dealRef !== state.dealRef) {
-      return setError(
-        'seal-error',
-        `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}. Agree one reference in the chat; whoever typed it differently presses "Start over" and seals again.`
-      );
-    }
-    if (theirs.commitment === must(state.commitment).commitment) {
-      return setError('seal-error', 'That is your own fingerprint. Paste the one the other side posted.');
-    }
-    setError('seal-error', '');
-    state.theirCommitment = core.formatCommitment(theirs.dealRef, theirs.commitment);
-    $('their-commit').value = state.theirCommitment;
-    lockSection('sec-seal', true);
-    $('my-commit-copy').disabled = false;
-    $('opening-download').disabled = false;
-    showCompare();
   });
 
-  /* ---------------------------------------------------- 4: compare */
-
-  function refreshLimit() {
-    const st = ledger.status(state.dealRef);
-    let text;
-    if (!st.storageAvailable) {
-      text = 'This browser is not letting the page remember earlier checks, so the one-check limit cannot be tracked here. Please keep to it yourselves.';
-    } else if (st.runs === 0) {
-      text = `Deal ${state.dealRef}: no checks run in this browser yet.`;
-    } else if (st.refused) {
-      text = `Deal ${state.dealRef} has already been checked ${st.runs} times in this browser. No more checks are allowed for this deal.`;
+  /** The entry is confirmed: seal it and make the first message of this side. */
+  async function afterEntry() {
+    const canonical = must(state.canonical);
+    state.commitment = await core.createCommitment(state.dealRef, canonical);
+    $('domain').value = ''; // the typed entry is no longer needed
+    state.session = new core.Session({ role: must(state.role), dealRef: state.dealRef, canonicalSecret: canonical, createComparator: must(themis).createComparator });
+    if (state.role === 'initiator') {
+      ledger.assertAllowed(state.dealRef, { retryAgreed: state.retryAgreed });
+      const block = await state.session.start();
+      state.listFingerprint = state.mode === 'fields' ? await core.schemaFingerprint(schema) : null;
+      state.expect = 2;
+      sendMessage(core.formatChatMessage({ block, commitmentLine: state.commitment.line, listFingerprint: state.listFingerprint }), 1);
     } else {
-      text = `Deal ${state.dealRef} has already been checked once in this browser. One retry is allowed, only if you both agree.`;
+      const invite = must(state.invite);
+      ledger.assertAllowed(state.dealRef, { retryAgreed: state.retryAgreed });
+      const r = await state.session.receive(invite.block, hooks);
+      state.theirCommitment = core.formatCommitment(state.dealRef, must(invite.commitment).commitment);
+      state.expect = 3;
+      sendMessage(core.formatChatMessage({ block: must(r.outgoing), commitmentLine: state.commitment.line, listFingerprint: invite.listFingerprint }), 2);
     }
-    $('limit-status').textContent = text;
-    show($('retry-row'), st.needsRetryConsent);
-    return st;
+    refreshDetails();
   }
 
-  function showCompare() {
-    show($('sec-compare'));
-    const st = refreshLimit();
-    if (st.refused) {
-      $('compare-intro').textContent = 'No more checks are allowed for this deal in this browser.';
-      show($('compare-start'), false);
+  /** The run is recorded here, at the last block before this side can learn or reveal the result. */
+  const hooks = {
+    beforeReveal: async () => {
+      await hooks.countRun();
+    },
+    countRun: async () => {
+      ledger.begin(state.dealRef, { retryAgreed: state.retryAgreed });
+    },
+  };
+
+  /* ------------------------------------------------------- sending */
+
+  const SEND_COPY = {
+    1: ['Send the invite', 'Send this to the other person. Paste their reply below.', 'Copy invite'],
+    2: ['Send your reply', 'Send this back to them. Then paste their next message below.', 'Copy reply'],
+    3: ['Send this back', 'Send this to them. Then paste their last message below.', 'Copy message'],
+    4: ['Send this last message', 'Send this to them so they see the result too.', 'Copy message'],
+  };
+
+  /** Show an outgoing message with its Send panel. @param {string} text @param {number} step */
+  function sendMessage(text, step) {
+    state.outgoing = text;
+    state.outStep = step;
+    const [title, instruction, copy] = SEND_COPY[/** @type {1|2|3|4} */ (step)];
+    $('h-send').textContent = title;
+    $('send-instruction').textContent = instruction;
+    $('out-msg').value = text;
+    $('out-copy').textContent = copy;
+    show($('out-share'), typeof win.navigator.share === 'function');
+    // A link opens a new page, so it suits the invite only: later steps belong to the page already open.
+    show($('out-link'), step === 1);
+    show($('out-qr-box'), false);
+    $('out-qr-svg').textContent = '';
+    $('out-qr').setAttribute('aria-expanded', 'false');
+    if (step === 4) {
+      views(['view-result', 'view-send', 'view-done']);
+      progress(4, 'send the last message');
+    } else {
+      askPaste();
+      views(['view-send', 'view-paste']);
+      progress(step, step === 1 ? 'send the invite' : step === 2 ? 'send your reply' : 'send this back');
+    }
+    win.requestAnimationFrame(() => $('out-copy').focus());
+  }
+
+  const mailBody = () =>
+    'Here is my DealCleared check message. Open dealcleared.com/match' +
+    (state.outStep === 1 ? ', choose "I have received a check"' : ' in the check you have open') +
+    ' and paste everything below.\n\n' +
+    state.outgoing +
+    '\n';
+
+  /** The mailto: address for the current message (also read by the tests). */
+  const mailto = () =>
+    'mailto:?subject=' + encodeURIComponent('DealCleared check: your turn') + '&body=' + encodeURIComponent(mailBody());
+
+  /** The share link for the current message: the message rides in the fragment only. */
+  const shareLink = () => LINK_BASE + toB64Url(state.outgoing);
+
+  $('out-copy').addEventListener('click', async () => {
+    const ok = await copyText(state.outgoing);
+    const b = $('out-copy');
+    const old = b.textContent;
+    b.textContent = ok ? 'Copied' : 'Select it and copy';
+    b.classList.toggle('done', ok);
+    toast(ok ? 'Copied. Paste it into your chat or email.' : 'Select the message above and copy it.');
+    win.setTimeout(() => {
+      b.textContent = old;
+      b.classList.remove('done');
+    }, 1800);
+  });
+
+  $('out-share').addEventListener('click', async () => {
+    try {
+      await win.navigator.share({ title: 'DealCleared check', text: state.outgoing });
+    } catch (e) {
+      if (e && e.name !== 'AbortError') toast('Sharing did not work. Use Copy instead.');
+    }
+  });
+
+  $('out-email').addEventListener('click', () => {
+    $('out-email').dataset.mailto = mailto();
+    openUrl(mailto());
+  });
+
+  $('out-link').addEventListener('click', async () => {
+    const ok = await copyText(shareLink());
+    toast(ok ? 'Link copied. It opens this check on their side.' : 'Could not copy the link. Use Copy instead.');
+  });
+
+  $('out-qr').addEventListener('click', () => {
+    const box = $('out-qr-box');
+    if (!box.hidden) {
+      show(box, false);
+      $('out-qr').setAttribute('aria-expanded', 'false');
       return;
     }
-    if (state.role === 'initiator') {
-      $('compare-intro').textContent = 'When the other side is ready, start the comparison. You will send two blocks and receive two.';
-      show($('compare-start'));
-      $('compare-start').disabled = false;
-    } else {
-      $('compare-intro').textContent =
-        'Wait for the other side to send the first block, then paste it below. You will receive two blocks and send two. ' +
-        'Nothing arriving? Check in the chat that exactly one of you chose "I start". If you both chose "The other side starts", one of you presses "Start over" and picks "I start".';
-      show($('compare-start'), false);
-      beginRun();
+    const svg = $('out-qr-svg');
+    svg.textContent = '';
+    const p = qrPath(encodeQr(state.outgoing, { ecl: 'L' }));
+    svg.setAttribute('viewBox', p.viewBox);
+    const bg = doc.createElementNS(SVG_NS, 'rect');
+    bg.setAttribute('width', '100%');
+    bg.setAttribute('height', '100%');
+    bg.setAttribute('class', 'qr-bg');
+    const path = doc.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', p.d);
+    path.setAttribute('class', 'qr-fg');
+    svg.appendChild(bg);
+    svg.appendChild(path);
+    show(box);
+    $('out-qr').setAttribute('aria-expanded', 'true');
+  });
+
+  $('out-file').addEventListener('click', () => {
+    download(`dealcleared-${fileSafe(state.dealRef)}-step${state.outStep}.txt`, state.outgoing + '\n');
+    toast('File saved. Send it to them. They can drop it onto their page.');
+  });
+
+  /* ------------------------------------------------------- receiving */
+
+  const PASTE_COPY = {
+    1: ['Paste the invite', 'Paste the whole message they sent you.'],
+    2: ['Paste their reply', 'When they reply, paste their whole message here.'],
+    3: ['Paste their next message', 'When it arrives, paste their whole message here.'],
+    4: ['Paste their last message', 'Paste it to see the result.'],
+  };
+
+  function askPaste() {
+    const [label, hint] = PASTE_COPY[/** @type {1|2|3|4} */ (state.expect)];
+    $('in-label').textContent = label;
+    $('in-hint').textContent = hint;
+    $('in-msg').value = '';
+    show($('in-error-box'), false);
+    if (state.expect === 1) {
+      views(['view-paste']);
+      progress(1, 'paste the invite');
+      $('in-msg').focus();
     }
   }
 
-  $('compare-start').addEventListener('click', () => beginRun());
+  /**
+   * One plain sentence and one button.
+   * @param {string} text @param {string} action @param {() => void} fn
+   */
+  function pasteError(text, action, fn) {
+    $('in-error').textContent = text;
+    $('in-error-action').textContent = action;
+    $('in-error-action').onclick = fn;
+    show($('in-error-box'));
+    if ($('view-paste').hidden) views(['view-paste']);
+  }
 
-  /** While a check runs, show only the blocks: no counts, retry box or start button. */
-  function inProgress() {
-    show($('compare-start'), false);
-    show($('retry-row'), false);
-    $('limit-status').textContent = 'Check in progress. Keep this page open until you see the result.';
+  const clearPaste = () => {
+    $('in-msg').value = '';
+    show($('in-error-box'), false);
+    $('in-msg').focus();
+  };
+
+  let busy = false;
+  /** Read what is in the paste box and move the check on. */
+  async function submitPaste() {
+    if (busy) return;
+    const text = $('in-msg').value;
+    if (!text.trim()) {
+      $('in-msg').focus();
+      return toast('Paste their message into the box first.');
+    }
+    busy = true;
+    try {
+      await handleMessage(text);
+    } finally {
+      busy = false;
+    }
   }
 
   /** @param {string} text */
-  function addProgress(text) {
-    const li = doc.createElement('li');
-    li.textContent = text;
-    $('progress').appendChild(li);
-  }
-
-  async function beginRun() {
-    if (state.session) return;
-    setError('compare-error', '');
-    let retryAgreed = $('retry-agreed').checked;
-    if (state.role === 'initiator') {
-      try {
-        ledger.assertAllowed(state.dealRef, { retryAgreed });
-      } catch (e) {
-        return setError('compare-error', e.message);
-      }
-      $('compare-start').disabled = true;
-      $('retry-agreed').disabled = true;
-      inProgress();
-    }
-    state.session = new core.Session({
-      role: state.role,
-      dealRef: state.dealRef,
-      canonicalSecret: must(state.canonical),
-      createComparator: must(themis).createComparator,
-    });
-    /** @type {((text: string) => void) | null} */
-    let pending = null;
-    state.transport = new ManualTransport({
-      show: (block, info) => {
-        $('out-block').value = block;
-        $('out-label').textContent = `Send this block to the other side (step ${info.step} of ${info.totalSteps})`;
-        show($('out-box'));
-        $('out-box').scrollIntoView({ block: 'center' });
-      },
-      ask: (info) =>
-        new Promise((resolve) => {
-          $('in-label').textContent = `Paste the other side's block (step ${info.expectStep} of ${info.totalSteps})`;
-          $('in-block').value = '';
-          $('in-block').disabled = false;
-          $('in-submit').disabled = false;
-          show($('in-box'));
-          pending = resolve;
-        }),
-      error: (message) => {
-        setError('compare-error', message);
-        $('in-block').value = '';
-      },
-      clear: () => {
-        pending = null;
-        show($('in-box'), false);
-      },
-    });
-    $('in-submit').onclick = () => {
-      if (!pending) return;
-      setError('compare-error', '');
-      const r = pending;
-      pending = null;
-      $('in-submit').disabled = true;
-      r($('in-block').value);
-    };
+  async function handleMessage(text) {
+    /** @type {Parsed} */
+    let m;
     try {
-      const result = await runOverTransport(state.session, state.transport, {
-        // Check the limit as soon as the other side's first valid block arrives (records nothing),
-        // then record the run only when this side is about to learn or reveal the result.
-        beforeFirstIncoming: async () => {
-          retryAgreed = $('retry-agreed').checked;
-          ledger.assertAllowed(state.dealRef, { retryAgreed });
-          $('retry-agreed').disabled = true;
-          inProgress();
-        },
-        countRun: async () => {
-          ledger.begin(state.dealRef, { retryAgreed });
-        },
-        onProgress: (ev) => addProgress(ev.type === 'sent' ? `Step ${ev.step}: block ready to send.` : `Step ${ev.step}: block received and checked.`),
-      });
-      await showResult(result);
+      m = await core.parseChatMessage(text);
     } catch (e) {
-      const message = e.message || String(e);
-      setError('compare-error', message);
-      if (e.code === 'limit' || e.code === 'retry-consent') {
-        if (state.session) state.session._destroy();
-        state.session = null;
-        refreshLimit();
-        $('retry-agreed').disabled = false;
-        if (state.role === 'initiator') {
-          $('compare-start').disabled = ledger.status(state.dealRef).refused;
-          addProgress('The run was not counted. Tick the retry box if you both agree, then start again.');
-        } else if (e.code === 'retry-consent') {
-          addProgress('Tick the retry box if you both agree, then paste the first block again.');
-          beginRun();
-          setError('compare-error', message); // beginRun clears errors; keep this one visible
-        }
-      } else if (e.code === 'both-started') {
-        if (state.session) state.session._destroy();
-        addProgress('This run was not counted.');
-      } else {
-        addProgress('The run stopped without a result.');
+      return pasteError(e.message, 'Clear and paste again', clearPaste);
+    }
+    show($('in-error-box'), false);
+    if (state.role === 'responder' && state.expect === 1) return receivedInvite(m);
+    const s = state.session;
+    if (!s) return pasteError('There is no check open on this page. Press Cancel and start again.', 'Back to start', goHome);
+    // A new invite in the middle of a check.
+    if (m.step === 1 && m.runId !== s.runId) {
+      if (state.role === 'initiator' && state.expect === 2) {
+        return pasteError('You both started a check. Only one of you should.', 'Use their check instead', () => switchToTheirs(m));
+      }
+      return pasteError('This is a new check from them.', 'Open the new check', () => {
+        receiveCheck();
+        receivedInvite(m);
+      });
+    }
+    if (m.dealRef !== state.dealRef) {
+      return pasteError(`This message is for another check (${core.displayDealRef(m.dealRef)}). Paste the message for ${shown()}.`, 'Clear and paste again', clearPaste);
+    }
+    if (core.STEP_SENDER[m.step] === state.role) {
+      return pasteError('That is your own message. Send it to them, then paste what they send back.', 'Clear and paste again', clearPaste);
+    }
+    if (m.step < state.expect) return pasteError('You have already used that message. Paste their newest one.', 'Clear and paste again', clearPaste);
+    if (m.step > state.expect) return pasteError('That message is from a later step. Paste the one they sent before it.', 'Clear and paste again', clearPaste);
+    if (m.step === 2) {
+      const theirs = must(m.commitment);
+      if (theirs.commitment === must(state.commitment).commitment) return pasteError('That is your own message. Paste what they sent.', 'Clear and paste again', clearPaste);
+      state.theirCommitment = core.formatCommitment(theirs.dealRef, theirs.commitment);
+    }
+    let r;
+    try {
+      r = await s.receive(m.block, hooks);
+    } catch (e) {
+      if (s.state !== 'failed' && e instanceof core.MatchError) return pasteError(e.message, 'Clear and paste again', clearPaste);
+      return stopWith(e);
+    }
+    refreshDetails();
+    if (r.result) await showResult(r.result);
+    if (r.outgoing) {
+      state.expect = m.step + 2;
+      sendMessage(core.formatChatMessage({ block: r.outgoing }), m.step + 1);
+    } else if (state.role === 'initiator') {
+      views(['view-result', 'view-done']);
+      progress(4, 'done');
+    }
+  }
+
+  /** @param {Parsed} m */
+  function receivedInvite(m) {
+    if (m.step !== 1) {
+      return pasteError('This is not an invite. Paste the first message they sent, or start a check yourself.', 'Clear and paste again', clearPaste);
+    }
+    const st = ledger.status(m.dealRef);
+    if (st.refused) return pasteError('This check has already been tried twice. Ask them to start a new check.', 'Back to start', goHome);
+    state.dealRef = m.dealRef;
+    state.invite = m;
+    state.retryAgreed = st.needsRetryConsent;
+    state.mode = m.listFingerprint ? 'fields' : 'domain';
+    state.listFingerprint = m.listFingerprint;
+    $('in-msg').value = '';
+    $('entry-note').textContent = st.needsRetryConsent
+      ? `They want to try check ${shown()} again. This is the last try. Continuing means you agree.`
+      : `This is a new check: ${shown()}.`;
+    show($('entry-note'));
+    showEntry();
+  }
+
+  /** Both started: drop our own invite and answer theirs with the entry already confirmed. @param {Parsed} m */
+  async function switchToTheirs(m) {
+    const canonical = state.canonical;
+    const mode = state.mode;
+    if (state.session) state.session._destroy();
+    state = fresh();
+    state.role = 'responder';
+    state.mode = mode;
+    state.expect = 1;
+    receivedInvite(m);
+    if (state.invite && canonical && mode === (m.listFingerprint ? 'fields' : 'domain')) {
+      state.canonical = canonical;
+      try {
+        await afterEntry();
+        toast('Switched to their check, with the buyer you already entered.');
+      } catch (e) {
+        stopWith(e);
       }
     }
   }
 
-  /* ------------------------------------------------------ 5: result */
+  $('in-submit').addEventListener('click', submitPaste);
+  $('in-msg').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      submitPaste();
+    }
+  });
+  // Auto-advance when a whole message has been pasted.
+  $('in-msg').addEventListener('input', () => {
+    if (/chk=[0-9a-f]{8}\s*$/.test($('in-msg').value)) submitPaste();
+  });
+
+  $('in-clipboard').addEventListener('click', async () => {
+    try {
+      const text = await win.navigator.clipboard.readText();
+      if (!text) return toast('The clipboard is empty. Copy their message first.');
+      $('in-msg').value = text;
+      submitPaste();
+    } catch (e) {
+      toast('The browser did not allow reading the clipboard. Paste into the box instead.');
+    }
+  });
+
+  /** @param {File} f */
+  function readFile(f) {
+    if (f.size > 16 * 1024) return pasteError('That file is too large to be a check message.', 'OK', clearPaste);
+    const reader = new win.FileReader();
+    reader.onload = () => {
+      $('in-msg').value = String(reader.result);
+      submitPaste();
+    };
+    reader.readAsText(f);
+  }
+  $('in-file').addEventListener('change', () => {
+    const f = $('in-file').files[0];
+    if (f) readFile(f);
+    $('in-file').value = '';
+  });
+  const drop = $('drop');
+  drop.addEventListener('dragover', (/** @type {DragEvent} */ e) => {
+    e.preventDefault();
+    drop.classList.add('over');
+  });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (/** @type {DragEvent} */ e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    const f = e.dataTransfer && e.dataTransfer.files[0];
+    if (f) readFile(f);
+  });
+
+  // Scanning a QR code from a photo, only where the browser can do it on the device.
+  const Detector = /** @type {any} */ (win).BarcodeDetector;
+  show($('in-scan-label'), typeof Detector === 'function');
+  $('in-scan').addEventListener('change', async () => {
+    const f = $('in-scan').files[0];
+    $('in-scan').value = '';
+    if (!f) return;
+    try {
+      const codes = await new Detector({ formats: ['qr_code'] }).detect(await win.createImageBitmap(f));
+      if (!codes.length) return toast('No QR code found in that photo. Try again closer.');
+      $('in-msg').value = codes[0].rawValue;
+      submitPaste();
+    } catch (e) {
+      toast('Could not read a QR code here. Paste the message instead.');
+    }
+  });
+
+  /* ------------------------------------------------------- result */
 
   /** @param {import('./core.js').Result} result */
   async function showResult(result) {
     state.result = result;
     state.checkCode = await must(state.session).checkCode();
-    $('check-code').textContent = state.checkCode;
     state.finishedAt = new Date();
+    $('check-code').textContent = state.checkCode;
     const el = $('result-value');
     el.textContent = result === 'same' ? 'Same' : 'Different';
     el.className = 'result ' + result;
-    $('result-explain').textContent =
-      result === 'same'
-        ? 'You both entered the same value for this deal.'
-        : 'You entered different values for this deal. Nothing else about the other entry has been revealed.';
-    if (state.role === 'responder') {
-      $('result-explain').textContent += ' Send the last block above to the other side so they see the result too.';
-    }
-    $('result-explain').textContent +=
-      ' Now tell each other your check code and your result, ideally by phone. If both codes and both results match, the result is genuine. If not, someone changed or intercepted the blocks on the way: treat the check as failed.';
+    $('result-explain').textContent = result === 'same' ? 'You both entered the same buyer.' : 'You entered different buyers. Nothing else was revealed.';
+    show($('codes-ok'), false);
+    show($('codes-warn'), false);
     const st = ledger.status(state.dealRef);
-    $('result-retry').textContent =
-      st.storageAvailable && st.runs >= core.MAX_RUNS_PER_DEAL
-        ? 'This was the last check allowed for this deal.'
-        : 'If one of you made a typo, agree in the chat, then both press "Start over" and tick "Both parties have agreed to a retry" when you compare. You get one retry.';
-    $('limit-status').textContent = 'This check is finished.';
-    show($('sec-result'));
-    $('sec-result').scrollIntoView({ block: 'start' });
-    $('result-value').focus();
+    const canRetry = state.role === 'initiator' && st.storageAvailable && !st.refused;
+    show($('retry'), canRetry);
+    $('done-text').textContent = canRetry
+      ? 'Made a typo? Agree it with them, then press Try again. You get one more try.'
+      : state.role === 'responder' && !st.refused
+        ? 'Made a typo? The person who started can press Try again.'
+        : 'This check is finished.';
+    refreshDetails();
+    win.requestAnimationFrame(() => el.focus());
   }
+
+  $('codes-match').addEventListener('click', () => {
+    show($('codes-ok'));
+    show($('codes-warn'), false);
+  });
+  $('codes-differ').addEventListener('click', () => {
+    show($('codes-warn'));
+    show($('codes-ok'), false);
+  });
+
+  $('retry').addEventListener('click', () => {
+    if (state.session) state.session._destroy();
+    const ref = state.dealRef;
+    const mode = state.mode;
+    state = fresh();
+    state.dealRef = ref;
+    state.mode = mode;
+    state.retryAgreed = true;
+    startCheck({ retry: true });
+  });
+  $('new-check').addEventListener('click', goHome);
+
+  /** A failure that ends the run: one sentence and one button. @param {any} e */
+  function stopWith(e) {
+    if (state.session) state.session._destroy();
+    const text = e && e.code === 'limit' ? e.message : 'This check stopped without a result. Start a new check together.';
+    views(['view-paste']);
+    pasteError(text, 'Start a new check', goHome);
+  }
+
+  /* ------------------------------------------------------- details */
+
+  $('opening-download').addEventListener('click', () => {
+    download(`dealcleared-proof-PRIVATE-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
+  });
 
   $('record-download').addEventListener('click', () => {
     const lines = [
       'DEALCLEARED-RECORD-V1',
       `deal: ${state.dealRef}`,
       `run: ${state.session ? state.session.runId : ''}`,
-      `role: ${state.role}`,
+      `role: ${state.role === 'initiator' ? 'started the check' : 'received the check'}`,
       `result: ${state.result === 'same' ? 'Same' : 'Different'}`,
       `check code: ${state.checkCode}`,
       `my fingerprint: ${must(state.commitment).line}`,
@@ -522,60 +780,29 @@ function start(doc, win) {
     download(`dealcleared-record-${fileSafe(state.dealRef)}.txt`, lines.join('\n'));
   });
 
-  $('out-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('out-block', /** @type {HTMLButtonElement} */ (e.currentTarget)));
-
-  /* ---------------------------------------------------------- reset */
-
-  /** A check has been sealed or started and has no result yet. */
-  const checkInProgress = () => !!state.commitment && !state.result;
-
-  // Warn before the page is closed or reloaded mid-check: the posted fingerprint would be lost.
-  win.addEventListener('beforeunload', (e) => {
-    if (checkInProgress()) {
-      e.preventDefault();
-      e.returnValue = '';
+  async function showSchema() {
+    $('schema-title').textContent = schema.title;
+    $('schema-fp').textContent = await core.schemaFingerprint(schema);
+    if (!$('schema-json').value) $('schema-json').value = JSON.stringify(core.DEFAULT_SCHEMA, null, 2);
+  }
+  $('schema-apply').addEventListener('click', () => {
+    try {
+      schema = core.parseSchema($('schema-json').value);
+      $('schema-error').textContent = '';
+      show($('schema-error'), false);
+      showSchema();
+      toast('List loaded.');
+    } catch (e) {
+      $('schema-error').textContent = e.message;
+      show($('schema-error'));
     }
   });
-
-  $('reset').addEventListener('click', () => {
-    if (state.session && !state.result && !win.confirm('Stop this check? The other side will have to start over too.')) return;
-    if (state.transport) state.transport.close();
-    // Wipe the comparator (it holds the compared value in WebAssembly memory) and every trace of
-    // the entry in the page: the inputs, the read-back and any chosen list values.
-    if (state.session) state.session._destroy();
-    state = freshState();
-    $('fields-selects').textContent = '';
-    for (const id of ['sec-deal', 'sec-entry', 'sec-seal', 'sec-compare']) {
-      lockSection(id, false);
-      for (const el of $(id).querySelectorAll('input, select, textarea, button')) el.disabled = false;
-    }
-    for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block', 'verify-commit', 'verify-opening', 'verify-file']) {
-      $(id).value = '';
-    }
-    for (const id of ['readback-value', 'readback-deal', 'readback-note', 'result-value', 'result-explain', 'result-retry', 'check-code', 'verify-result', 'limit-status']) {
-      $(id).textContent = '';
-    }
-    for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
-    $('opening-saved').disabled = true; // until the proof file is downloaded again
-    // Back to the defaults, so a fresh choice of who starts is made each time.
-    for (const el of doc.querySelectorAll('input[name="role"]')) /** @type {HTMLInputElement} */ (el).checked = false;
-    /** @type {HTMLInputElement} */ (doc.querySelector('input[name="mode"][value="domain"]')).checked = true;
-    $('entry-seal').disabled = true;
-    $('progress').textContent = '';
-    for (const id of ['deal-error', 'entry-error', 'seal-error', 'compare-error']) setError(id, '');
-    for (const id of ['sec-entry', 'sec-seal', 'sec-compare', 'sec-result', 'sec-reset', 'readback', 'out-box', 'in-box', 'retry-row']) {
-      show($(id), false);
-    }
-    $('deal-ref').focus();
-  });
-
-  /* --------------------------------------------------------- verify */
 
   $('verify-file').addEventListener('change', () => {
     const f = $('verify-file').files[0];
     if (!f) return;
     if (f.size > 64 * 1024) {
-      $('verify-result').textContent = 'That file is too large to be an opening.';
+      $('verify-result').textContent = 'That file is too large to be a proof file.';
       return;
     }
     const reader = new win.FileReader();
@@ -592,7 +819,7 @@ function start(doc, win) {
       const r = await core.verifyOpening($('verify-commit').value, $('verify-opening').value);
       if (r.valid) {
         out.className = 'ok-text';
-        out.textContent = `Valid. For deal ${r.dealRef}, this fingerprint was sealed over: ${core.describeSecret(must(r.secret))}`;
+        out.textContent = `Valid. For check ${core.displayDealRef(must(r.dealRef))}, this fingerprint was sealed over: ${core.describeSecret(must(r.secret))}`;
       } else {
         out.className = 'error';
         out.textContent = 'Not valid. ' + r.reason;
@@ -603,9 +830,59 @@ function start(doc, win) {
     }
   });
 
-  /* ----------------------------------------------------------- boot */
+  /* ---------------------------------------------------------- cancel */
 
-  lockSection('sec-deal', true);
+  const inProgress = () => !!state.commitment && !state.result;
+  win.addEventListener('beforeunload', (e) => {
+    if (inProgress()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  $('reset').addEventListener('click', () => {
+    if (state.session && !state.result && !win.confirm('Stop this check? The other person will have to start again too.')) return;
+    for (const id of ['verify-commit', 'verify-opening', 'verify-file']) $(id).value = '';
+    $('verify-result').textContent = '';
+    goHome();
+  });
+
+  $('go-start').addEventListener('click', () => startCheck());
+  $('go-receive').addEventListener('click', receiveCheck);
+
+  /* ------------------------------------------------- opened from a link */
+
+  /** @type {string|null} */
+  let linked = null;
+  {
+    const h = String(win.location.hash || '');
+    if (h.startsWith('#m=')) {
+      try {
+        linked = fromB64Url(h.slice(3));
+      } catch (e) {
+        linked = null;
+      }
+      // Take the message out of the address bar and history at once.
+      win.history.replaceState(null, '', win.location.pathname + win.location.search);
+    }
+  }
+  $('link-use').addEventListener('click', () => {
+    const text = linked;
+    linked = null;
+    receiveCheck();
+    $('in-msg').value = text || '';
+    submitPaste();
+  });
+  $('link-dismiss').addEventListener('click', () => {
+    linked = null;
+    goHome();
+  });
+
+  /* ---------------------------------------------------------- boot */
+
+  for (const b of [$('go-start'), $('go-receive'), $('link-use')]) b.disabled = true;
+  views(linked ? ['link-confirm'] : ['view-home']);
+  refreshDetails();
+  showSchema();
   (async () => {
     const status = $('lib-status');
     try {
@@ -614,11 +891,11 @@ function start(doc, win) {
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       themis = await loadThemis(bytes);
-      status.textContent = 'Ready. This page works offline: nothing you type here leaves your computer. (Its cryptography library was checked against its published fingerprint.)';
+      status.textContent = 'Ready. Works offline. Nothing you type leaves this page.';
       status.title = `Themis Secure Comparator (wasm-themis ${themis.version}) loaded, SHA-256 checked.`;
       status.className = 'status ok';
-      lockSection('sec-deal', false);
-      $('deal-ref').focus();
+      for (const b of [$('go-start'), $('go-receive'), $('link-use')]) b.disabled = false;
+      if (!linked) $('go-start').focus();
     } catch (e) {
       status.textContent = 'Cannot start: ' + (e.message || String(e));
       status.className = 'status bad';
@@ -626,4 +903,4 @@ function start(doc, win) {
   })();
 }
 
-module.exports = { start };
+module.exports = { start, LINK_BASE };

@@ -46,7 +46,7 @@ In real use the two sessions are on two machines, and the blocks travel through 
 
 | Export | Value |
 |---|---|
-| `TOOL_VERSION` | Version of the page and core, e.g. `"1.1.0"`. Equals `package.json` `version`. |
+| `TOOL_VERSION` | Version of the page and core, e.g. `"1.2.0"`. Equals `package.json` `version`. |
 | `PROTOCOL`, `PROTOCOL_VERSION` | `"DEALCLEARED"`, `"v1"`: the first two fields of every block. |
 | `NONCE_BYTES` | `32`: size of a fingerprint nonce. |
 | `TOTAL_STEPS` | `4`: blocks per run. |
@@ -87,6 +87,13 @@ In real use the two sessions are on two machines, and the blocks travel through 
 - `normaliseFields(schema, values)`: `Promise<{ok: true, value, readback, fingerprint} | {ok: false, error}>`.
 - `comparedSecretBytes(dealRef, canonical)`: the exact bytes given to Secure Comparator.
 
+### Deal references
+
+- `REF_WORDS`: the 256 built-in words a reference is made from (one random byte picks one word).
+- `generateDealRef(rand?)`: a new reference from three random words and two random digits, e.g.
+  `"MAPLE-RIVER-COBALT-42"`, from `crypto.getRandomValues`. `rand(n)` may be passed in tests.
+- `displayDealRef(ref)`: the lower-case form shown to people, e.g. `"maple-river-cobalt-42"`.
+
 ### Sealed fingerprints
 
 - `createCommitment(dealRef, canonical)`: `Promise<{dealRef, canonicalSecret, nonceHex, commitment, line}>`.
@@ -101,6 +108,14 @@ In real use the two sessions are on two machines, and the blocks travel through 
 - `encodeMessage({dealRef, runId, step, payload})`: `Promise<string>`, one block.
 - `decodeMessage(text)`: `Promise<{dealRef, runId, step, payload}>`; whitespace is ignored; throws
   `MatchError` for anything malformed, damaged or wrongly sized.
+
+### Chat messages
+
+- `formatChatMessage({block, commitmentLine?, listFingerprint?})`: the text a person sends for one
+  step: one plain sentence, then (steps 1 and 2) the sender's sealed fingerprint, then the block.
+- `parseChatMessage(text)`: `Promise<{step, dealRef, runId, block, commitment, listFingerprint}>`.
+  Finds the block anywhere in the pasted text (whitespace and chat-app names are ignored), requires
+  a fingerprint for the same deal on steps 1 and 2, and throws `MatchError` in plain words otherwise.
 
 ### Run limit
 
@@ -128,6 +143,13 @@ In real use the two sessions are on two machines, and the blocks travel through 
 - `loadThemis(wasmBytes)`: `Promise<{version, wasmSha256, createComparator}>`. Refuses bytes whose
   SHA-256 is not the pinned one. Never fetches anything.
 - `THEMIS_VERSION`, `THEMIS_WASM_SHA256`.
+
+## `src/qr.js`
+
+- `encodeQr(text, {ecl})`: `{version, size, modules}`, a QR code (byte mode, level `L` or `M`,
+  versions 1 to 40, best of eight masks). Written for this project; the tests decode it with an
+  independent decoder.
+- `qrPath(qr)`: `{viewBox, d}`, an SVG path of the code with a four-module quiet zone.
 
 ## `src/transport.js`
 

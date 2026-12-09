@@ -23,6 +23,8 @@ const VENDOR_DIR = 'vendor/wasm-themis-0.15.0';
 const VENDOR_SUMS = 'vendor/wasm-themis-0.15.0.sha256';
 const FONT_DIR = 'vendor/source-sans-3.052R';
 const FONT_SUMS = 'vendor/source-sans-3.052R.sha256';
+const GEIST_DIR = 'vendor/geist-1.9.2';
+const GEIST_SUMS = 'vendor/geist-1.9.2.sha256';
 const SUMS = 'SHA256SUMS';
 const OUTS = THEMES.map((t) => t.out);
 /** Files the MCP package uses unchanged; copied byte for byte into packages/mcp-local/core/. */
@@ -48,6 +50,7 @@ const MODULES = [
   'src/core.js',
   'src/themis.js',
   'src/transport.js',
+  'src/qr.js',
   'src/ui.js',
   `${VENDOR_DIR}/libthemis.js`,
   `${VENDOR_DIR}/context.js`,
@@ -82,7 +85,7 @@ function verifySums(sumsFile, dir) {
 }
 
 function verifyVendor() {
-  return verifySums(VENDOR_SUMS, VENDOR_DIR).concat(verifySums(FONT_SUMS, FONT_DIR));
+  return verifySums(VENDOR_SUMS, VENDOR_DIR).concat(verifySums(FONT_SUMS, FONT_DIR), verifySums(GEIST_SUMS, GEIST_DIR));
 }
 
 function bundle() {

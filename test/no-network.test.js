@@ -18,7 +18,7 @@ const { test } = require('./harness.js');
 const { ROOT } = require('./helpers.js');
 
 const OUR_FILES = [
-  'src/core.js', 'src/themis.js', 'src/transport.js', 'src/ui.js', 'src/main.js', 'src/page.html', 'src/style.css',
+  'src/core.js', 'src/themis.js', 'src/transport.js', 'src/qr.js', 'src/ui.js', 'src/main.js', 'src/page.html', 'src/style.css',
   'src/themes/index.js', 'src/themes/neutral.js', 'src/themes/ellul.js',
 ];
 const FORBIDDEN = [
@@ -78,15 +78,30 @@ test('our own code uses no network API', () => {
       });
   }
   assert.deepStrictEqual(hits, []);
-  assert.strictEqual(exemptions.length, 1, 'expected exactly one exemption (the local download link): ' + exemptions.join(', '));
+  // The one exemption: the page hands a blob: URL (a local download) or a mailto: address (the
+  // person's own mail app) to a link it clicks; openUrl refuses any other kind of URL.
+  assert.strictEqual(exemptions.length, 1, 'expected exactly one exemption (the local download or mailto link): ' + exemptions.join(', '));
+  assert.match(readText('src/ui.js'), /if \(!\/\^\(blob:\|mailto:\)\/\.test\(url\)\) throw/);
   // And the scanner itself works:
   assert.ok(FORBIDDEN.some((re) => re.test('navigator.sendBeacon(u)')));
   assert.ok(FORBIDDEN.some((re) => re.test('await fetch (u)')));
 });
 
+/**
+ * The only addresses our code may contain, each named with its reason. Neither is ever loaded:
+ *  - the "Share as link" address, which the page only puts on the clipboard (the message rides after
+ *    "#", which browsers never send to a server);
+ *  - the SVG namespace, an identifier for document.createElementNS that is never fetched.
+ */
+const ALLOWED_URLS = { 'src/ui.js': ['https://dealcleared.com', 'http://www.w3.org'] };
+
 test('our own code and page contain no external URL', () => {
   const hits = OUR_FILES.flatMap((f) => externalUrls(readText(f)).map((u) => `${f}: ${u}`));
-  assert.deepStrictEqual(hits, []);
+  assert.deepStrictEqual(hits, Object.entries(ALLOWED_URLS).flatMap(([f, us]) => us.map((u) => `${f}: ${u}`)));
+  // Each allowed address appears once, as a named constant.
+  assert.strictEqual((readText('src/ui.js').match(/https:\/\/dealcleared\.com/g) || []).length, 1);
+  assert.match(readText('src/ui.js'), /const LINK_BASE = 'https:\/\/dealcleared\.com\/match#m=';/);
+  assert.match(readText('src/ui.js'), /const SVG_NS = 'http:\/\/www\.w3\.org\/2000\/svg';/);
   assert.deepStrictEqual(externalUrls('see https://www.Example.com/about'), []);
   assert.deepStrictEqual(externalUrls('see https://tracker.invalid/x'), ['https://tracker.invalid']);
 });
@@ -132,8 +147,9 @@ function checkCsp(page, f) {
   assert.strictEqual(d['script-src'].length, 2);
   assert.match(d['script-src'][0], /^'sha256-[A-Za-z0-9+/]{43}='$/);
   assert.strictEqual(d['script-src'][1], "'wasm-unsafe-eval'");
-  // Only the Ellul theme embeds a font, and only as a data: URL; nothing else may use data: or blob:.
-  assert.deepStrictEqual(d['font-src'], f.endsWith('-ellul.html') ? ['data:'] : ["'none'"], f);
+  // Both themes embed their vendored, hash-pinned font (the neutral Geist from 9 Dec 2026, the Ellul Source Sans 3), and
+  // only as a data: URL, which loads nothing from any network; nothing else may use data: or blob:.
+  assert.deepStrictEqual(d['font-src'], ['data:'], f);
   const withoutFont = csp.replace(/font-src [^;]+;/, '');
   assert.ok(!/unsafe-inline|'unsafe-eval'|\*|https?:|data:|blob:/.test(withoutFont), csp);
   // CSP must be the first thing in <head> after the charset, before any style or script.
@@ -161,9 +177,9 @@ test('the page markup references no external resource, in both pages', () => {
     assert.ok(!/\b(src|href|action|srcset|poster|data|xlink:href|style)\s*=/i.test(markup), 'no src/href/action/style attributes');
     assert.ok(!/<(link|img|iframe|object|embed|base|form|audio|video|source|image|use|foreignObject|a)\b/i.test(markup), f);
     assert.deepStrictEqual(externalUrls(markup), []);
-    // The only url() in the style is the embedded font of the Ellul theme, as a data: URL.
+    // The only url() in the style is each theme's embedded font, as a data: URL.
     const urls = style.match(/url\([^)]*\)/g) || [];
-    assert.strictEqual(urls.length, f.endsWith('-ellul.html') ? 1 : 0, f);
+    assert.strictEqual(urls.length, 1, f);
     for (const u of urls) assert.match(u, /^url\(data:font\/woff2;base64,[A-Za-z0-9+/=]+\)$/);
     assert.ok(!/@import/i.test(style));
   }
@@ -224,6 +240,16 @@ async function runReleasedPage(file) {
   };
   const same = await run('domain:example.com', 'domain:example.com');
   const diff = await run('domain:example.com', 'domain:example.net');
+  // The sharing routes' own code, under the same traps: a reference, a chat message round trip and a QR code.
+  const ref = bm.core.generateDealRef();
+  const A2 = new bm.core.Session({ role: 'initiator', dealRef: ref, canonicalSecret: 'domain:example.com', createComparator: t.createComparator });
+  const cm = await bm.core.createCommitment(ref, 'domain:example.com');
+  const msg = bm.core.formatChatMessage({ block: await A2.start(), commitmentLine: cm.line });
+  const parsed = await bm.core.parseChatMessage('Alex: ' + msg);
+  assert.strictEqual(parsed.step, 1);
+  assert.strictEqual(parsed.commitment.commitment, cm.commitment);
+  A2._destroy();
+  assert.ok(bm.qr.encodeQr(msg).size > 21);
   const c = await bm.core.createCommitment('NET-001', 'domain:example.com');
   const v = await bm.core.verifyOpening(c.line, bm.core.formatOpening(c));
   return { same, diff, verified: v.valid, calls, sandbox, wasmSha: t.wasmSha256 };

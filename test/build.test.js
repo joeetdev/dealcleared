@@ -11,7 +11,7 @@ const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const read = (p) => fs.readFileSync(path.join(ROOT, p));
 
 test('every vendored file (Themis and the font) matches its pinned SHA-256', () => {
-  for (const [sums, dir, n] of [['vendor/wasm-themis-0.15.0.sha256', 'vendor/wasm-themis-0.15.0', 7], ['vendor/source-sans-3.052R.sha256', 'vendor/source-sans-3.052R', 2]]) {
+  for (const [sums, dir, n] of [['vendor/wasm-themis-0.15.0.sha256', 'vendor/wasm-themis-0.15.0', 7], ['vendor/source-sans-3.052R.sha256', 'vendor/source-sans-3.052R', 2], ['vendor/geist-1.9.2.sha256', 'vendor/geist-1.9.2', 2]]) {
     const lines = read(sums).toString().trim().split('\n');
     assert.strictEqual(lines.length, n, sums);
     for (const l of lines) {
@@ -86,7 +86,7 @@ test('no runtime dependencies; dev tools pinned in the lockfile and absent from 
   }
   // Development tools only, each pinned to an exact version and recorded in package-lock.json.
   const dev = pkg.devDependencies || {};
-  assert.deepStrictEqual(Object.keys(dev).sort(), ['@eslint/js', '@types/node', 'eslint', 'globals', 'typescript']);
+  assert.deepStrictEqual(Object.keys(dev).sort(), ['@eslint/js', '@types/node', 'eslint', 'globals', 'jsqr', 'typescript']);
   const lock = JSON.parse(read('package-lock.json').toString());
   assert.strictEqual(lock.lockfileVersion, 3);
   for (const [name, version] of Object.entries(dev)) {

@@ -8,8 +8,9 @@
 const core = require('./core.js');
 const themis = require('./themis.js');
 const transport = require('./transport.js');
+const qr = require('./qr.js');
 
-globalThis.dealclearedMatch = Object.freeze({ version: core.TOOL_VERSION, core, themis, transport });
+globalThis.dealclearedMatch = Object.freeze({ version: core.TOOL_VERSION, core, themis, transport, qr });
 
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   const boot = () => require('./ui.js').start(document, window);

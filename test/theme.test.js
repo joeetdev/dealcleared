@@ -83,8 +83,13 @@ test('the Ellul theme carries the specified tokens, logo, wordmark and vendored 
   assert.strictEqual(crypto.createHash('sha256').update(font).digest('hex'), '5f16566f7a40d39b339ad26be151fa5a1ab1f0c2574c7a2e619765584a1acbd8');
   assert.ok(fs.existsSync(path.join(ROOT, 'vendor/source-sans-3.052R/OFL.txt')));
   assert.match(read('vendor/source-sans-3.052R/OFL.txt').toString(), /SIL Open Font License, Version 1\.1/);
-  // The neutral page loads no font at all.
-  assert.ok(!/@font-face/.test(read('dealcleared-match.html').toString('utf8')));
+  // The neutral page embeds exactly the vendored, hash-pinned Geist (npm geist 1.9.2, SIL OFL 1.1), and nothing else.
+  const neutral = read('dealcleared-match.html').toString('utf8');
+  const g = /url\(data:font\/woff2;base64,([A-Za-z0-9+/=]+)\)/.exec(neutral);
+  assert.ok(g, 'neutral font not embedded');
+  assert.strictEqual(crypto.createHash('sha256').update(Buffer.from(g[1], 'base64')).digest('hex'), '3626eba547294501c8a4d662c7d9ea3b49734409a4c5a1ccf12fa86429b1687e');
+  assert.strictEqual((neutral.match(/@font-face/g) || []).length, 1);
+  assert.match(read('vendor/geist-1.9.2/OFL.txt').toString(), /SIL Open Font License, Version 1\.1/);
 });
 
 /* ------------------------------------------------------ WCAG contrast */
@@ -102,7 +107,10 @@ const ratio = (a, b) => {
 const PAIRS = [
   ['text', 'panel', 4.5], ['text', 'bg', 4.5], ['ink', 'panel', 4.5], ['ink', 'bg', 4.5],
   ['muted', 'panel', 4.5], ['muted', 'bg', 4.5], ['text', 'tint', 4.5], ['ink', 'tint', 4.5],
-  ['text', 'code-bg', 4.5], ['text', 'field-bg', 4.5], ['muted', 'field-bg', 4.5], // muted: also the placeholder text ['accent-text', 'accent', 4.5], ['accent-text', 'accent-hover', 4.5],
+  // muted on field-bg: also the placeholder text. muted on code-bg: the outgoing message box.
+  ['text', 'code-bg', 4.5], ['text', 'field-bg', 4.5], ['muted', 'field-bg', 4.5], ['muted', 'code-bg', 4.5],
+  // These two pairs had slipped behind the comment above, so they were never checked (found 9 Dec 2026).
+  ['accent-text', 'accent', 4.5], ['accent-text', 'accent-hover', 4.5],
   ['accent-ink', 'panel', 4.5], ['accent-ink', 'bg', 4.5], ['accent-ink', 'tint', 4.5],
   ['ok', 'ok-bg', 4.5], ['bad', 'bad-bg', 4.5], ['ok', 'bg', 4.5], ['error', 'panel', 4.5], ['error', 'bg', 4.5], ['error', 'tint', 4.5],
   // Non-text contrast (WCAG 1.4.11): input borders and the focus ring.
@@ -145,5 +153,6 @@ test('the base stylesheet uses theme tokens only, and the theme layer is checked
   // Re-review finding 4.4: placeholder text uses the muted colour (checked for contrast above), not
   // the browser's default, which was below AA in the dark scheme.
   assert.match(css, /::placeholder \{ color: var\(--muted\); opacity: 1; \}/);
-  assert.doesNotThrow(() => themeCss(neutral, []));
+  assert.throws(() => themeCss(neutral, []), /not a verified vendored woff2/); // its font must be verified first
+  assert.doesNotThrow(() => themeCss(neutral, ['vendor/geist-1.9.2/Geist-Variable.woff2']));
 });
