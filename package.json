@@ -14,7 +14,8 @@
     "test": "node test/run.js",
     "test:browser": "node test/browser/e2e.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint": "eslint --max-warnings 0 ."
+    "lint": "eslint --max-warnings 0 .",
+    "check:hosted": "node scripts/check-hosted.js"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

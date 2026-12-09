@@ -28,7 +28,7 @@ Items the first review left open as Low, closed in this release (1.1.0):
 | # | Item | How it was closed |
 |---|---|---|
 | 1.11 | International domains: the warning showed only the converted form, so look-alike letters from another alphabet were invisible; punycode typed directly was not flagged. | The read-back and the MCP `prepare` reply show both forms, e.g. `bücher.example (xn--bcher-kva.example)`, for Unicode and `xn--` input alike. Every `xn--` label must decode (RFC 3492), decode to non-ASCII, and convert back to exactly the same ASCII form; otherwise it is refused. Tests: `normalise.test.js` (RFC 3492 vectors, NFD punycode refused, Cyrillic look-alike shown) and the browser test. |
-| 1.12 | Browser support was described as "current Chrome, Edge, Firefox and Safari", but only Chromium was tested. | README "Browsers" now says exactly what is tested (Chromium, automatically, at phone and desktop sizes) and what is not (Firefox, Safari/WebKit, Edge, real devices). |
+| 1.12 | Browser support was described as "current Chrome, Edge, Firefox and Safari", but only Chromium was tested. | README "Browsers" says exactly what is tested and what is not. Since section 5, that is all three engines (Chromium, Firefox, WebKit) at phone and desktop sizes plus a touch-driven phone run; the branded apps on physical devices are not. |
 | 1.13 | Tests that could pass vacuously. | No `|| true` anywhere; every Node test file's test count is checked by the runner; the browser test exits non-zero when Playwright or a required browser is missing unless `DCM_E2E_SKIP=1` is set explicitly, and requires an exact count per engine. Negative controls prove the network traps and the "no Ellul" check fire. |
 
 ## 2. Changes in 1.1.0 that the re-review had to cover

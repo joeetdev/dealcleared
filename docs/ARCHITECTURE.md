@@ -95,5 +95,5 @@ server processes against each other with every networking API trapped.
 
 `node test/run.js` runs every Node test file and checks the *count* of tests per file, so a test
 that silently does not run fails the suite. `node test/browser/e2e.js` drives the real pages in
-Chromium (and Firefox and WebKit, where installed) through Playwright. `npm run typecheck` and
+Chromium, Firefox and WebKit through Playwright (every engine is required). `npm run typecheck` and
 `npm run lint` check the JSDoc types and the style; they are development-only.

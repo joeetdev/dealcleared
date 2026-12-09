@@ -132,9 +132,9 @@ and without any server.
 - The `chk` field in each block is a copy-paste checksum, not a MAC. Integrity in transit comes
   from Secure Comparator's own proofs plus the check code compared by the two people.
 - The trap-based no-network test runs each released script's core and Themis parts in a Node `vm`
-  sandbox. The user interface is exercised in Chromium by the optional browser test, which also
-  checks for zero requests and zero policy violations. Firefox and WebKit have not been tested (see
-  the README's Browsers section).
+  sandbox. The user interface is exercised by the browser test, which also
+  checks for zero requests and zero policy violations, in Chromium, Firefox and WebKit (see the
+  README's Browsers section).
 - Normalisation of international domain names uses the browser's standard URL parser (UTS #46) for
   the punycode conversion, and a small RFC 3492 decoder (`punycodeDecodeLabel` in `src/core.js`)
   only to show the Unicode form and to refuse invalid `xn--` labels. Both sides should use a current
