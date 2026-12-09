@@ -105,3 +105,23 @@ test('no runtime dependencies; dev tools pinned in the lockfile and absent from 
   }
   assert.ok(!fs.existsSync(path.join(ROOT, '.github', 'workflows')), '.github/workflows must not exist');
 });
+
+test('tests and scripts cannot pass vacuously', () => {
+  const pkg = JSON.parse(read('package.json').toString());
+  const files = ['package.json', 'test/run.js', 'test/browser/e2e.js', 'packages/mcp-local/package.json']
+    .concat(fs.readdirSync(path.join(ROOT, 'test')).filter((f) => f.endsWith('.js')).map((f) => 'test/' + f));
+  for (const f of files) {
+    const t = read(f).toString();
+    // Built from pieces so that this file's own source does not match.
+    const vacuous = new RegExp(['\\|\\|\\s*tr' + 'ue\\b', '\\|\\|\\s*exit ' + '0', ';\\s*exit ' + '0', '--passWith' + 'NoTests'].join('|'));
+    assert.ok(!vacuous.test(t), `${f} has a way to pass without testing`);
+  }
+  for (const [name, cmd] of Object.entries(pkg.scripts)) assert.ok(!/\|\||;/.test(cmd), `npm script ${name} chains commands`);
+  // The browser test exits 0 without running only when DCM_E2E_SKIP=1 is set explicitly.
+  const e2e = read('test/browser/e2e.js').toString();
+  assert.strictEqual((e2e.match(/process\.exit\(0\)/g) || []).length, 1);
+  assert.ok(/if \(process\.env\.DCM_E2E_SKIP === '1'\) \{\s*console\.log\('SKIPPED[^']*'\);\s*process\.exit\(0\);/.test(e2e));
+  // Every test file is registered with an expected count in the runner.
+  const runner = read('test/run.js').toString();
+  for (const f of fs.readdirSync(path.join(ROOT, 'test')).filter((x) => x.endsWith('.test.js'))) assert.ok(runner.includes(`'${f}':`), `${f} is not in test/run.js`);
+});
