@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XGGsbADebMrXOC3DdFpI9frWQedBlwOW+r5z5jURs7o=' 'wasm-unsafe-eval'; style-src 'sha256-bnSJtr3kKU+FZsNqK723f8/aYhAj7nqVOwvPxc/gHHY='; img-src 'none'; font-src 'none'; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XGGsbADebMrXOC3DdFpI9frWQedBlwOW+r5z5jURs7o=' 'wasm-unsafe-eval'; style-src 'sha256-X5Xgi5H5YbrIjmM/hHNdPdPQPGehTH2YWdMXSMStAbE='; img-src 'none'; font-src 'none'; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -82,14 +82,14 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .copyrow textarea { flex: 1; min-width: 0; }
 .copyrow button { margin-top: 0; }
 .hint { color: var(--muted); font-size: 0.92rem; }
-.small { font-size: 0.8rem; color: var(--muted); word-break: break-all; }
+.small { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
 .error { color: var(--error); font-weight: 600; }
 .status { font-size: 0.9rem; color: var(--muted); }
 .status.ok { color: var(--ok); }
 .status.bad { color: var(--error); font-weight: 600; }
 .readback { margin-top: 16px; padding: 12px 14px; border-left: 4px solid var(--accent); background: var(--code-bg); border-radius: 4px; }
 .readback p { margin: 0 0 4px; }
-.readback strong { font-size: 1.1rem; word-break: break-all; }
+.readback strong { font-size: 1.1rem; overflow-wrap: anywhere; }
 code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
 .progress { color: var(--muted); font-size: 0.92rem; padding-left: 20px; }
 .result { font-size: 2.4rem; font-weight: 800; text-align: center; padding: 18px; border-radius: 10px; margin: 0 0 12px; }
