@@ -596,12 +596,16 @@ function formatCommitment(dealRef, commitmentHex) {
  * @returns {{dealRef: string, commitment: string}}
  */
 function parseCommitment(text) {
-  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  let t = String(text == null ? '' : text).replace(/\s+/g, '');
+  if (!t) throw new MatchError('bad-commitment', 'Paste the other side\'s sealed fingerprint from the chat first.');
+  // A chat app may add a name or time in front when text is copied ("Alex: DEALCLEARED-…"). Ignore it.
+  const at = t.indexOf(COMMIT_PREFIX + '|');
+  if (at > 0) t = t.slice(at);
   const m = /^DEALCLEARED-COMMIT-V1\|([^|]+)\|([0-9a-fA-F]{64})$/.exec(t);
   if (!m) {
     throw new MatchError(
       'bad-commitment',
-      'That is not a sealed fingerprint. It should look like DEALCLEARED-COMMIT-V1|DEAL-001|followed by 64 characters.'
+      'That is not a complete sealed fingerprint. Copy the whole line the other side posted: it starts with DEALCLEARED-COMMIT-V1| and has nothing after the long code.'
     );
   }
   const deal = normaliseDealRef(m[1]);
@@ -706,11 +710,19 @@ async function encodeMessage(m) {
  * @returns {Promise<Message>}
  */
 async function decodeMessage(text) {
-  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  let t = String(text == null ? '' : text).replace(/\s+/g, '');
   if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
+  // A chat app may add a name or time in front when text is copied ("Alex: DEALCLEARED|v1|…").
+  // Ignore anything before the block, but refuse several blocks pasted at once.
+  const marker = PROTOCOL + '|v';
+  const at = t.indexOf(marker);
+  if (at !== -1 && t.indexOf(marker, at + 1) !== -1) {
+    throw new MatchError('several', 'That contains more than one block. Paste only the newest block the other side sent.');
+  }
+  if (at > 0) t = t.slice(at);
   const parts = t.split('|');
   if (parts[0] !== PROTOCOL) {
-    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. It should start with DEALCLEARED|v1|.');
+    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. Copy the whole block the other side sent: it starts with DEALCLEARED|v1|.');
   }
   if (parts[1] !== PROTOCOL_VERSION) {
     throw new MatchError('version', `This block uses protocol "${parts[1]}". This page only understands ${PROTOCOL_VERSION}.`);
@@ -931,8 +943,17 @@ class Session {
     if (STEP_SENDER[msg.step] === this.role) {
       throw new MatchError('own-message', `That is your own block (step ${msg.step}). Paste the block the other side sent you.`);
     }
+    if (this.role === 'responder' && msg.step === 1 && this.runId !== null && msg.runId !== this.runId) {
+      throw new MatchError(
+        'new-run',
+        'This is the first block of a new check. If the other side pressed "Start over", press "Start over" too and begin again together.'
+      );
+    }
+    if (msg.step < this.expectStep) {
+      throw new MatchError('order', `This is an older block that you have already used (step ${msg.step}). Paste the newest block the other side sent: it says step ${this.expectStep} of ${TOTAL_STEPS}.`);
+    }
     if (msg.step !== this.expectStep) {
-      throw new MatchError('order', `Out of order: expected step ${this.expectStep}, but this is step ${msg.step}.`);
+      throw new MatchError('order', `This block is from a later step (step ${msg.step}). Paste the block that says step ${this.expectStep} of ${TOTAL_STEPS}.`);
     }
     if (this.runId !== null && msg.runId !== this.runId) {
       throw new MatchError('wrong-run', 'This block belongs to a different run of this deal. Paste the block from the current run.');

@@ -282,3 +282,26 @@ test('block sizes do not depend on the length of the secret', async () => {
   assert.deepStrictEqual(sizes(short), sizes(long));
   for (const b of long.blocks) assert.ok(!b.includes('aaaa'), 'no plaintext in blocks');
 });
+
+test('chat-app prefixes are ignored, several blocks are refused, and mistakes get plain messages (walkthrough)', async () => {
+  const { A, B } = await pair();
+  const m1 = await A.start();
+  // "Alex: " or a time in front, as chat apps add when copying, is ignored.
+  const r2 = await B.receive('Alex, 10:42: ' + m1);
+  assert.ok(r2.outgoing);
+  // Two blocks pasted at once are refused, not guessed at.
+  await assert.rejects(A.receive(r2.outgoing + '\n' + m1), expectCode('several'));
+  const r3 = await A.receive(r2.outgoing);
+  // An older block gets a plain message naming the step to paste.
+  await assert.rejects(B.receive(m1), (e) => e.code === 'order' && /older block/.test(e.message) && /step 3 of 4/.test(e.message));
+  // A first block from a new check (the other side pressed Start over) is named as such.
+  const { A: A2 } = await pair();
+  await assert.rejects(B.receive(await A2.start()), (e) => e.code === 'new-run' && /Start over/.test(e.message));
+  const r4 = await B.receive(r3.outgoing);
+  assert.strictEqual((await A.receive(r4.outgoing)).result, 'same');
+  // Fingerprints: a prefix is ignored; an empty box gets its own message; no example reference.
+  const c = await core.createCommitment('DEAL-001', D);
+  assert.strictEqual(core.parseCommitment('Sam: ' + c.line).commitment, c.commitment);
+  assert.throws(() => core.parseCommitment('  '), (e) => /Paste the other side/.test(e.message));
+  assert.throws(() => core.parseCommitment(c.line.slice(0, -3)), (e) => e.code === 'bad-commitment' && !/DEAL-001|64 characters/.test(e.message));
+});

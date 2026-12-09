@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-C7uPjtVSExM0Spu0YQqxIzTrOqOKxh0mZjN22IEA/ng=' 'wasm-unsafe-eval'; style-src 'sha256-Q9uyvr4b3A3Goy/xtuobdx/ybvqF5+prDTvZFv0fO3Q='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-CjXCuY9GXc4MGux7fb9opbj7UzTjA8hRIixftWxJ7oM=' 'wasm-unsafe-eval'; style-src 'sha256-kfbOBkpQPwld60KPDq9pfb4cSBS7PByH6kZRd8V+XQc='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="DealCleared Match: check whether you and another party hold the same secret, revealing only Same or Different. Runs offline in your browser.">
@@ -40,7 +40,7 @@ section {
 section[hidden], [hidden] { display: none !important; }
 label { display: block; font-weight: 600; margin: 12px 0 4px; }
 label.choice { font-weight: 400; display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
-label.choice input { margin-top: 4px; flex: none; accent-color: var(--accent-ink); }
+label.choice input { margin-top: 2px; flex: none; width: 22px; height: 22px; accent-color: var(--accent-ink); }
 fieldset { border: 0; padding: 0; margin: 12px 0 0; min-width: 0; }
 legend { font-weight: 600; padding: 0; }
 input[type="text"], input:not([type]), textarea, select {
@@ -80,6 +80,7 @@ code { background: var(--code-bg); color: var(--text); padding: 1px 5px; border-
 .result.same { color: var(--ok); background: var(--ok-bg); }
 .result.different { color: var(--bad); background: var(--bad-bg); }
 .note { margin-top: 8px !important; color: var(--text); font-size: 0.92rem; }
+.note.warn { color: var(--error); font-weight: 600; }
 .checkcode { text-align: center; font-size: 1.1rem; }
 .checkcode strong { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.05em; white-space: nowrap; }
 .ok-text { color: var(--ok); font-weight: 600; }
@@ -104,23 +105,25 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
   <div class="brandbar"><span class="brand"><svg viewBox="0 0 38 26" aria-hidden="true"><defs><clipPath id="m"><circle cx="13" cy="13" r="11"/></clipPath></defs><circle cx="13" cy="13" r="11" fill="#18191c"/><circle cx="25" cy="13" r="11" fill="#f5b91d"/><circle cx="25" cy="13" r="11" fill="#b88400" clip-path="url(#m)"/></svg><span>Ellul <b>Solutions</b></span></span></div>
   <h1>DealCleared Match</h1>
   <p class="lead">Find out whether you and another party hold the same secret (for example, a buyer's website) without either of you revealing it. You learn only <strong>Same</strong> or <strong>Different</strong>.</p>
-  <p id="lib-status" class="status" role="status">Loading the comparison library…</p>
+  <p id="lib-status" class="status" role="status">Getting ready…</p>
   <noscript><p class="error">This page needs JavaScript to run. It works offline and makes no network connections.</p></noscript>
 </header>
 
 <section id="sec-deal" aria-labelledby="h-deal">
   <h2 id="h-deal"><span class="num">1</span> The deal</h2>
   <label for="deal-ref">Deal reference you have both agreed</label>
-  <input id="deal-ref" autocomplete="off" spellcheck="false" placeholder="DEAL-001" maxlength="64">
+  <input id="deal-ref" autocomplete="off" spellcheck="false" placeholder="Type the reference you agreed in the chat" maxlength="64">
+  <p class="hint">Any short name you both agree, using letters, digits, "-" or "_". Type exactly the same reference as the other side.</p>
   <fieldset>
     <legend>Who starts?</legend>
-    <label class="choice"><input type="radio" name="role" value="initiator"> I start (I send the first block)</label>
+    <p class="hint">Agree in the chat which <strong>one</strong> of you starts. Exactly one of you picks "I start".</p>
+    <label class="choice"><input type="radio" name="role" value="initiator"> I start (I will send the first piece of text)</label>
     <label class="choice"><input type="radio" name="role" value="responder"> The other side starts</label>
   </fieldset>
   <fieldset>
     <legend>What are you comparing?</legend>
     <label class="choice"><input type="radio" name="mode" value="domain" checked> A website domain</label>
-    <label class="choice"><input type="radio" name="mode" value="fields"> Choices from a list (fields)</label>
+    <label class="choice"><input type="radio" name="mode" value="fields"> Choices from a list we have agreed</label>
   </fieldset>
   <p id="deal-error" class="error" role="alert" hidden></p>
   <button id="deal-next" type="button">Continue</button>
@@ -133,7 +136,8 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
     <input id="domain-1" autocomplete="off" spellcheck="false" placeholder="example.com">
     <label for="domain-2">Type it again</label>
     <input id="domain-2" autocomplete="off" spellcheck="false" placeholder="example.com">
-    <p class="hint">Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com. Only the domain is compared, so buyers who share a website or platform domain count as the Same.</p>
+    <p class="hint">Enter the buyer's <strong>own website</strong>. Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com.</p>
+    <p class="hint"><strong>Do not use a link to a page on a shared site</strong> (a social network, a marketplace, a listings site or webmail): only the part before the first "/" is compared, so every buyer on that site would count as the Same.</p>
   </div>
   <div id="entry-fields" hidden>
     <div id="fields-selects"></div>
@@ -153,7 +157,7 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
     <p>You are checking: <strong id="readback-value"></strong></p>
     <p>for deal <strong id="readback-deal"></strong>.</p>
     <p id="readback-note" class="note" hidden></p>
-    <label class="choice"><input type="checkbox" id="readback-ok"> Yes, this is exactly what I mean to check</label>
+    <label class="choice"><input type="checkbox" id="readback-ok"> Yes, this is the buyer's own website (not a shared site such as a social network, marketplace or webmail), and exactly what I mean to check</label>
     <button id="entry-seal" type="button" disabled>Seal it</button>
   </div>
 </section>
@@ -166,11 +170,12 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
     <textarea id="my-commit" rows="3" readonly spellcheck="false"></textarea>
     <button id="my-commit-copy" type="button" class="secondary">Copy</button>
   </div>
-  <p>Your <em>opening</em> is the key that unseals your fingerprint. Keep it private. Only share it if you later need to prove what you entered.</p>
-  <button id="opening-download" type="button" class="secondary">Download my opening</button>
-  <label class="choice"><input type="checkbox" id="opening-saved"> I have saved my opening somewhere safe</label>
+  <p>Your <strong>proof file</strong> (also called the "opening") shows what you entered. <strong>Keep it private and never post it in the chat</strong>: it contains your entry. Only share it if you later need to prove what you entered.</p>
+  <button id="opening-download" type="button" class="secondary">Download my proof file</button>
+  <label class="choice"><input type="checkbox" id="opening-saved" disabled> I have saved my proof file somewhere safe (download it first)</label>
   <label for="their-commit">The other side's sealed fingerprint (paste it from the chat)</label>
-  <textarea id="their-commit" rows="3" spellcheck="false" placeholder="DEALCLEARED-COMMIT-V1|DEAL-001|…"></textarea>
+  <textarea id="their-commit" rows="3" spellcheck="false" placeholder="Paste the other side's fingerprint here. It starts with DEALCLEARED-COMMIT-V1|"></textarea>
+  <p class="hint">Keep this page open until you see the result. If it closes or reloads, tell the other side and both start again.</p>
   <p id="seal-error" class="error" role="alert" hidden></p>
   <button id="seal-next" type="button">Continue to the comparison</button>
 </section>
@@ -191,7 +196,7 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
   </div>
   <div id="in-box" hidden>
     <label for="in-block" id="in-label">Paste the other side's block</label>
-    <textarea id="in-block" rows="5" spellcheck="false" placeholder="DEALCLEARED|v1|…"></textarea>
+    <textarea id="in-block" rows="5" spellcheck="false" placeholder="Paste the other side's latest block here. It starts with DEALCLEARED|v1|"></textarea>
     <button id="in-submit" type="button">Use this block</button>
   </div>
   <p id="compare-error" class="error" role="alert" hidden></p>
@@ -200,10 +205,12 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 
 <section id="sec-result" aria-labelledby="h-result" hidden>
   <h2 id="h-result"><span class="num">5</span> Result</h2>
-  <p id="result-value" class="result" role="status"></p>
+  <p id="result-value" class="result" role="status" tabindex="-1"></p>
   <p class="checkcode">Check code: <strong id="check-code"></strong></p>
   <p id="result-explain"></p>
+  <p id="result-retry" class="hint"></p>
   <button id="record-download" type="button" class="secondary">Download a record of this check</button>
+  <p class="hint">The record holds the deal, both fingerprints, the result and the check code, not your entry, so it is safe to keep or share. The proof file is not.</p>
 </section>
 
 <section id="sec-reset" hidden>
@@ -213,12 +220,12 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 <section aria-labelledby="h-verify">
   <details>
     <summary id="h-verify">Verify a sealed fingerprint</summary>
-    <p>If someone shares their opening with you, check it against the fingerprint they posted before the check.</p>
+    <p>If someone shares their proof file (opening) with you, check it against the fingerprint they posted before the check.</p>
     <label for="verify-commit">Sealed fingerprint (as posted)</label>
-    <textarea id="verify-commit" rows="3" spellcheck="false" placeholder="DEALCLEARED-COMMIT-V1|DEAL-001|…"></textarea>
-    <label for="verify-opening">Opening</label>
+    <textarea id="verify-commit" rows="3" spellcheck="false" placeholder="The fingerprint as it was posted (DEALCLEARED-COMMIT-V1|…)"></textarea>
+    <label for="verify-opening">Proof file (opening)</label>
     <textarea id="verify-opening" rows="6" spellcheck="false" placeholder="DEALCLEARED-OPENING-V1&#10;deal: …&#10;secret: …&#10;nonce: …"></textarea>
-    <label for="verify-file">or load an opening file</label>
+    <label for="verify-file">or load a proof file</label>
     <input id="verify-file" type="file" accept=".txt,text/plain">
     <button id="verify-run" type="button" class="secondary">Verify</button>
     <p id="verify-result" role="status"></p>
@@ -23943,12 +23950,16 @@ function formatCommitment(dealRef, commitmentHex) {
  * @returns {{dealRef: string, commitment: string}}
  */
 function parseCommitment(text) {
-  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  let t = String(text == null ? '' : text).replace(/\s+/g, '');
+  if (!t) throw new MatchError('bad-commitment', 'Paste the other side\'s sealed fingerprint from the chat first.');
+  // A chat app may add a name or time in front when text is copied ("Alex: DEALCLEARED-…"). Ignore it.
+  const at = t.indexOf(COMMIT_PREFIX + '|');
+  if (at > 0) t = t.slice(at);
   const m = /^DEALCLEARED-COMMIT-V1\|([^|]+)\|([0-9a-fA-F]{64})$/.exec(t);
   if (!m) {
     throw new MatchError(
       'bad-commitment',
-      'That is not a sealed fingerprint. It should look like DEALCLEARED-COMMIT-V1|DEAL-001|followed by 64 characters.'
+      'That is not a complete sealed fingerprint. Copy the whole line the other side posted: it starts with DEALCLEARED-COMMIT-V1| and has nothing after the long code.'
     );
   }
   const deal = normaliseDealRef(m[1]);
@@ -24053,11 +24064,19 @@ async function encodeMessage(m) {
  * @returns {Promise<Message>}
  */
 async function decodeMessage(text) {
-  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  let t = String(text == null ? '' : text).replace(/\s+/g, '');
   if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
+  // A chat app may add a name or time in front when text is copied ("Alex: DEALCLEARED|v1|…").
+  // Ignore anything before the block, but refuse several blocks pasted at once.
+  const marker = PROTOCOL + '|v';
+  const at = t.indexOf(marker);
+  if (at !== -1 && t.indexOf(marker, at + 1) !== -1) {
+    throw new MatchError('several', 'That contains more than one block. Paste only the newest block the other side sent.');
+  }
+  if (at > 0) t = t.slice(at);
   const parts = t.split('|');
   if (parts[0] !== PROTOCOL) {
-    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. It should start with DEALCLEARED|v1|.');
+    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. Copy the whole block the other side sent: it starts with DEALCLEARED|v1|.');
   }
   if (parts[1] !== PROTOCOL_VERSION) {
     throw new MatchError('version', `This block uses protocol "${parts[1]}". This page only understands ${PROTOCOL_VERSION}.`);
@@ -24278,8 +24297,17 @@ class Session {
     if (STEP_SENDER[msg.step] === this.role) {
       throw new MatchError('own-message', `That is your own block (step ${msg.step}). Paste the block the other side sent you.`);
     }
+    if (this.role === 'responder' && msg.step === 1 && this.runId !== null && msg.runId !== this.runId) {
+      throw new MatchError(
+        'new-run',
+        'This is the first block of a new check. If the other side pressed "Start over", press "Start over" too and begin again together.'
+      );
+    }
+    if (msg.step < this.expectStep) {
+      throw new MatchError('order', `This is an older block that you have already used (step ${msg.step}). Paste the newest block the other side sent: it says step ${this.expectStep} of ${TOTAL_STEPS}.`);
+    }
     if (msg.step !== this.expectStep) {
-      throw new MatchError('order', `Out of order: expected step ${this.expectStep}, but this is step ${msg.step}.`);
+      throw new MatchError('order', `This block is from a later step (step ${msg.step}). Paste the block that says step ${this.expectStep} of ${TOTAL_STEPS}.`);
     }
     if (this.runId !== null && msg.runId !== this.runId) {
       throw new MatchError('wrong-run', 'This block belongs to a different run of this deal. Paste the block from the current run.');
@@ -24827,6 +24855,13 @@ function start(doc, win) {
     const role = radio('role');
     if (!role) return setError('deal-error', 'Choose who starts. Agree this with the other side in the chat.');
     const mode = radio('mode') || 'domain';
+    const used = ledger.status(d.value);
+    if (used.refused) {
+      return setError(
+        'deal-error',
+        `Deal ${d.value} has already been checked ${used.runs} times in this browser, which is the limit (one check and one agreed retry). Agree a new deal reference only if this is genuinely a different deal.`
+      );
+    }
     setError('deal-error', '');
     state.dealRef = d.value;
     state.role = role === 'responder' ? 'responder' : 'initiator';
@@ -24906,12 +24941,15 @@ function start(doc, win) {
       state.readback = core.displayDomain(a);
       const notes = [];
       if (a.dropped) {
-        notes.push(`We ignored "${a.dropped}". Only the domain is compared, so two buyers on the same shared website or platform would count as the Same.`);
+        notes.push(
+          `We ignored "${a.dropped}": only ${a.value} is compared. If ${a.value} is a shared site (a social network, marketplace, listings site or webmail), ` +
+            `every buyer on it would count as the Same. In that case, start over and enter the buyer's own website instead.`
+        );
       }
       if (a.international) {
         notes.push(
           `This is an international domain name. It is shown as ${a.unicode} and compared in its standard form, ${a.value}. ` +
-            'Letters from other alphabets can look identical (for example Latin "a" and Cyrillic "а"), so if in doubt, confirm the xn-- form with the other side.'
+            'Letters from other alphabets can look identical (for example Latin "a" and Cyrillic "а"), so check carefully that this is the address you mean. Do not post it in the chat.'
         );
       }
       state.readbackNote = notes.join(' ');
@@ -24929,6 +24967,7 @@ function start(doc, win) {
     $('readback-value').textContent = state.readback;
     $('readback-deal').textContent = state.dealRef;
     $('readback-note').textContent = state.readbackNote;
+    $('readback-note').className = state.mode === 'domain' && /We ignored/.test(state.readbackNote) ? 'note warn' : 'note';
     show($('readback-note'), !!state.readbackNote);
     show($('readback'));
     $('readback-ok').focus();
@@ -24950,11 +24989,12 @@ function start(doc, win) {
 
   $('my-commit-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('my-commit', /** @type {HTMLButtonElement} */ (e.currentTarget)));
   $('opening-download').addEventListener('click', () => {
-    download(`dealcleared-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
+    download(`dealcleared-proof-PRIVATE-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
+    $('opening-saved').disabled = false;
   });
 
   $('seal-next').addEventListener('click', () => {
-    if (!$('opening-saved').checked) return setError('seal-error', 'Save your opening first, and tick the box to confirm.');
+    if (!$('opening-saved').checked) return setError('seal-error', 'Download your proof file first, keep it somewhere safe, and tick the box to confirm.');
     let theirs;
     try {
       theirs = core.parseCommitment($('their-commit').value);
@@ -24962,7 +25002,10 @@ function start(doc, win) {
       return setError('seal-error', e.message);
     }
     if (theirs.dealRef !== state.dealRef) {
-      return setError('seal-error', `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}.`);
+      return setError(
+        'seal-error',
+        `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}. Agree one reference in the chat; whoever typed it differently presses "Start over" and seals again.`
+      );
     }
     if (theirs.commitment === must(state.commitment).commitment) {
       return setError('seal-error', 'That is your own fingerprint. Paste the one the other side posted.');
@@ -24998,19 +25041,32 @@ function start(doc, win) {
   function showCompare() {
     show($('sec-compare'));
     const st = refreshLimit();
+    if (st.refused) {
+      $('compare-intro').textContent = 'No more checks are allowed for this deal in this browser.';
+      show($('compare-start'), false);
+      return;
+    }
     if (state.role === 'initiator') {
       $('compare-intro').textContent = 'When the other side is ready, start the comparison. You will send two blocks and receive two.';
       show($('compare-start'));
-      $('compare-start').disabled = st.refused;
+      $('compare-start').disabled = false;
     } else {
-      $('compare-intro').textContent = 'Wait for the other side to send the first block, then paste it below. You will receive two blocks and send two.';
+      $('compare-intro').textContent =
+        'Wait for the other side to send the first block, then paste it below. You will receive two blocks and send two. ' +
+        'Nothing arriving? Check in the chat that exactly one of you chose "I start". If you both chose "The other side starts", one of you presses "Start over" and picks "I start".';
       show($('compare-start'), false);
-      if (st.refused) setError('compare-error', 'No more checks are allowed for this deal in this browser.');
-      else beginRun();
+      beginRun();
     }
   }
 
   $('compare-start').addEventListener('click', () => beginRun());
+
+  /** While a check runs, show only the blocks: no counts, retry box or start button. */
+  function inProgress() {
+    show($('compare-start'), false);
+    show($('retry-row'), false);
+    $('limit-status').textContent = 'Check in progress. Keep this page open until you see the result.';
+  }
 
   /** @param {string} text */
   function addProgress(text) {
@@ -25031,6 +25087,7 @@ function start(doc, win) {
       }
       $('compare-start').disabled = true;
       $('retry-agreed').disabled = true;
+      inProgress();
     }
     state.session = new core.Session({
       role: state.role,
@@ -25045,6 +25102,7 @@ function start(doc, win) {
         $('out-block').value = block;
         $('out-label').textContent = `Send this block to the other side (step ${info.step} of ${info.totalSteps})`;
         show($('out-box'));
+        $('out-box').scrollIntoView({ block: 'center' });
       },
       ask: (info) =>
         new Promise((resolve) => {
@@ -25080,10 +25138,10 @@ function start(doc, win) {
           retryAgreed = $('retry-agreed').checked;
           ledger.assertAllowed(state.dealRef, { retryAgreed });
           $('retry-agreed').disabled = true;
+          inProgress();
         },
         countRun: async () => {
           ledger.begin(state.dealRef, { retryAgreed });
-          refreshLimit();
         },
         onProgress: (ev) => addProgress(ev.type === 'sent' ? `Step ${ev.step}: block ready to send.` : `Step ${ev.step}: block received and checked.`),
       });
@@ -25132,8 +25190,16 @@ function start(doc, win) {
       $('result-explain').textContent += ' Send the last block above to the other side so they see the result too.';
     }
     $('result-explain').textContent +=
-      ' Now read your check code to each other. If the codes or results differ, a block was changed or relayed on the way: treat the check as failed.';
+      ' Now tell each other your check code and your result, ideally by phone. If both codes and both results match, the result is genuine. If not, someone changed or intercepted the blocks on the way: treat the check as failed.';
+    const st = ledger.status(state.dealRef);
+    $('result-retry').textContent =
+      st.storageAvailable && st.runs >= core.MAX_RUNS_PER_DEAL
+        ? 'This was the last check allowed for this deal.'
+        : 'If one of you made a typo, agree in the chat, then both press "Start over" and tick "Both parties have agreed to a retry" when you compare. You get one retry.';
+    $('limit-status').textContent = 'This check is finished.';
     show($('sec-result'));
+    $('sec-result').scrollIntoView({ block: 'start' });
+    $('result-value').focus();
   }
 
   $('record-download').addEventListener('click', () => {
@@ -25157,7 +25223,19 @@ function start(doc, win) {
 
   /* ---------------------------------------------------------- reset */
 
+  /** A check has been sealed or started and has no result yet. */
+  const checkInProgress = () => !!state.commitment && !state.result;
+
+  // Warn before the page is closed or reloaded mid-check: the posted fingerprint would be lost.
+  win.addEventListener('beforeunload', (e) => {
+    if (checkInProgress()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
   $('reset').addEventListener('click', () => {
+    if (state.session && !state.result && !win.confirm('Stop this check? The other side will have to start over too.')) return;
     if (state.transport) state.transport.close();
     // Wipe the comparator (it holds the compared value in WebAssembly memory) and every trace of
     // the entry in the page: the inputs, the read-back and any chosen list values.
@@ -25171,10 +25249,11 @@ function start(doc, win) {
     for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block', 'verify-commit', 'verify-opening', 'verify-file']) {
       $(id).value = '';
     }
-    for (const id of ['readback-value', 'readback-deal', 'readback-note', 'result-value', 'result-explain', 'check-code', 'verify-result', 'limit-status']) {
+    for (const id of ['readback-value', 'readback-deal', 'readback-note', 'result-value', 'result-explain', 'result-retry', 'check-code', 'verify-result', 'limit-status']) {
       $(id).textContent = '';
     }
     for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
+    $('opening-saved').disabled = true; // until the proof file is downloaded again
     // Back to the defaults, so a fresh choice of who starts is made each time.
     for (const el of doc.querySelectorAll('input[name="role"]')) /** @type {HTMLInputElement} */ (el).checked = false;
     /** @type {HTMLInputElement} */ (doc.querySelector('input[name="mode"][value="domain"]')).checked = true;
@@ -25232,7 +25311,8 @@ function start(doc, win) {
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       themis = await loadThemis(bytes);
-      status.textContent = `Ready. Running offline. Themis Secure Comparator (wasm-themis ${themis.version}) loaded, SHA-256 checked.`;
+      status.textContent = 'Ready. This page works offline: nothing you type here leaves your computer. (Its cryptography library was checked against its published fingerprint.)';
+      status.title = `Themis Secure Comparator (wasm-themis ${themis.version}) loaded, SHA-256 checked.`;
       status.className = 'status ok';
       lockSection('sec-deal', false);
       $('deal-ref').focus();

@@ -15,23 +15,25 @@
   <div class="brandbar">{{BRAND}}</div>
   <h1>DealCleared Match</h1>
   <p class="lead">Find out whether you and another party hold the same secret (for example, a buyer's website) without either of you revealing it. You learn only <strong>Same</strong> or <strong>Different</strong>.</p>
-  <p id="lib-status" class="status" role="status">Loading the comparison library…</p>
+  <p id="lib-status" class="status" role="status">Getting ready…</p>
   <noscript><p class="error">This page needs JavaScript to run. It works offline and makes no network connections.</p></noscript>
 </header>
 
 <section id="sec-deal" aria-labelledby="h-deal">
   <h2 id="h-deal"><span class="num">1</span> The deal</h2>
   <label for="deal-ref">Deal reference you have both agreed</label>
-  <input id="deal-ref" autocomplete="off" spellcheck="false" placeholder="DEAL-001" maxlength="64">
+  <input id="deal-ref" autocomplete="off" spellcheck="false" placeholder="Type the reference you agreed in the chat" maxlength="64">
+  <p class="hint">Any short name you both agree, using letters, digits, "-" or "_". Type exactly the same reference as the other side.</p>
   <fieldset>
     <legend>Who starts?</legend>
-    <label class="choice"><input type="radio" name="role" value="initiator"> I start (I send the first block)</label>
+    <p class="hint">Agree in the chat which <strong>one</strong> of you starts. Exactly one of you picks "I start".</p>
+    <label class="choice"><input type="radio" name="role" value="initiator"> I start (I will send the first piece of text)</label>
     <label class="choice"><input type="radio" name="role" value="responder"> The other side starts</label>
   </fieldset>
   <fieldset>
     <legend>What are you comparing?</legend>
     <label class="choice"><input type="radio" name="mode" value="domain" checked> A website domain</label>
-    <label class="choice"><input type="radio" name="mode" value="fields"> Choices from a list (fields)</label>
+    <label class="choice"><input type="radio" name="mode" value="fields"> Choices from a list we have agreed</label>
   </fieldset>
   <p id="deal-error" class="error" role="alert" hidden></p>
   <button id="deal-next" type="button">Continue</button>
@@ -44,7 +46,8 @@
     <input id="domain-1" autocomplete="off" spellcheck="false" placeholder="example.com">
     <label for="domain-2">Type it again</label>
     <input id="domain-2" autocomplete="off" spellcheck="false" placeholder="example.com">
-    <p class="hint">Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com. Only the domain is compared, so buyers who share a website or platform domain count as the Same.</p>
+    <p class="hint">Enter the buyer's <strong>own website</strong>. Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com.</p>
+    <p class="hint"><strong>Do not use a link to a page on a shared site</strong> (a social network, a marketplace, a listings site or webmail): only the part before the first "/" is compared, so every buyer on that site would count as the Same.</p>
   </div>
   <div id="entry-fields" hidden>
     <div id="fields-selects"></div>
@@ -64,7 +67,7 @@
     <p>You are checking: <strong id="readback-value"></strong></p>
     <p>for deal <strong id="readback-deal"></strong>.</p>
     <p id="readback-note" class="note" hidden></p>
-    <label class="choice"><input type="checkbox" id="readback-ok"> Yes, this is exactly what I mean to check</label>
+    <label class="choice"><input type="checkbox" id="readback-ok"> Yes, this is the buyer's own website (not a shared site such as a social network, marketplace or webmail), and exactly what I mean to check</label>
     <button id="entry-seal" type="button" disabled>Seal it</button>
   </div>
 </section>
@@ -77,11 +80,12 @@
     <textarea id="my-commit" rows="3" readonly spellcheck="false"></textarea>
     <button id="my-commit-copy" type="button" class="secondary">Copy</button>
   </div>
-  <p>Your <em>opening</em> is the key that unseals your fingerprint. Keep it private. Only share it if you later need to prove what you entered.</p>
-  <button id="opening-download" type="button" class="secondary">Download my opening</button>
-  <label class="choice"><input type="checkbox" id="opening-saved"> I have saved my opening somewhere safe</label>
+  <p>Your <strong>proof file</strong> (also called the "opening") shows what you entered. <strong>Keep it private and never post it in the chat</strong>: it contains your entry. Only share it if you later need to prove what you entered.</p>
+  <button id="opening-download" type="button" class="secondary">Download my proof file</button>
+  <label class="choice"><input type="checkbox" id="opening-saved" disabled> I have saved my proof file somewhere safe (download it first)</label>
   <label for="their-commit">The other side's sealed fingerprint (paste it from the chat)</label>
-  <textarea id="their-commit" rows="3" spellcheck="false" placeholder="DEALCLEARED-COMMIT-V1|DEAL-001|…"></textarea>
+  <textarea id="their-commit" rows="3" spellcheck="false" placeholder="Paste the other side's fingerprint here. It starts with DEALCLEARED-COMMIT-V1|"></textarea>
+  <p class="hint">Keep this page open until you see the result. If it closes or reloads, tell the other side and both start again.</p>
   <p id="seal-error" class="error" role="alert" hidden></p>
   <button id="seal-next" type="button">Continue to the comparison</button>
 </section>
@@ -102,7 +106,7 @@
   </div>
   <div id="in-box" hidden>
     <label for="in-block" id="in-label">Paste the other side's block</label>
-    <textarea id="in-block" rows="5" spellcheck="false" placeholder="DEALCLEARED|v1|…"></textarea>
+    <textarea id="in-block" rows="5" spellcheck="false" placeholder="Paste the other side's latest block here. It starts with DEALCLEARED|v1|"></textarea>
     <button id="in-submit" type="button">Use this block</button>
   </div>
   <p id="compare-error" class="error" role="alert" hidden></p>
@@ -111,10 +115,12 @@
 
 <section id="sec-result" aria-labelledby="h-result" hidden>
   <h2 id="h-result"><span class="num">5</span> Result</h2>
-  <p id="result-value" class="result" role="status"></p>
+  <p id="result-value" class="result" role="status" tabindex="-1"></p>
   <p class="checkcode">Check code: <strong id="check-code"></strong></p>
   <p id="result-explain"></p>
+  <p id="result-retry" class="hint"></p>
   <button id="record-download" type="button" class="secondary">Download a record of this check</button>
+  <p class="hint">The record holds the deal, both fingerprints, the result and the check code, not your entry, so it is safe to keep or share. The proof file is not.</p>
 </section>
 
 <section id="sec-reset" hidden>
@@ -124,12 +130,12 @@
 <section aria-labelledby="h-verify">
   <details>
     <summary id="h-verify">Verify a sealed fingerprint</summary>
-    <p>If someone shares their opening with you, check it against the fingerprint they posted before the check.</p>
+    <p>If someone shares their proof file (opening) with you, check it against the fingerprint they posted before the check.</p>
     <label for="verify-commit">Sealed fingerprint (as posted)</label>
-    <textarea id="verify-commit" rows="3" spellcheck="false" placeholder="DEALCLEARED-COMMIT-V1|DEAL-001|…"></textarea>
-    <label for="verify-opening">Opening</label>
+    <textarea id="verify-commit" rows="3" spellcheck="false" placeholder="The fingerprint as it was posted (DEALCLEARED-COMMIT-V1|…)"></textarea>
+    <label for="verify-opening">Proof file (opening)</label>
     <textarea id="verify-opening" rows="6" spellcheck="false" placeholder="DEALCLEARED-OPENING-V1&#10;deal: …&#10;secret: …&#10;nonce: …"></textarea>
-    <label for="verify-file">or load an opening file</label>
+    <label for="verify-file">or load a proof file</label>
     <input id="verify-file" type="file" accept=".txt,text/plain">
     <button id="verify-run" type="button" class="secondary">Verify</button>
     <p id="verify-result" role="status"></p>

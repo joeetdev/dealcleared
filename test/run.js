@@ -12,7 +12,7 @@ const EXPECTED = {
   'normalise.test.js': 18,
   'fields.test.js': 8,
   'commitment.test.js': 10,
-  'protocol.test.js': 21,
+  'protocol.test.js': 22,
   'run-limit.test.js': 11,
   'no-network.test.js': 8,
   'build.test.js': 10,
