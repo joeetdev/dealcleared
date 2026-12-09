@@ -1,0 +1,227 @@
+'use strict';
+const assert = require('assert');
+const { test } = require('./harness.js');
+const core = require('../src/core.js');
+const { themis, runPair } = require('./helpers.js');
+
+const D = 'domain:example.com';
+const expectCode = (code) => (e) => e instanceof core.BlindmatchError && e.code === code;
+
+async function pair(secretA = D, secretB = D, deal = 'SFT-001') {
+  const t = await themis();
+  return {
+    A: new core.Session({ role: 'initiator', dealRef: deal, canonicalSecret: secretA, createComparator: t.createComparator }),
+    B: new core.Session({ role: 'responder', dealRef: deal, canonicalSecret: secretB, createComparator: t.createComparator }),
+  };
+}
+
+/** Re-encode a block with changes, recomputing the check code (an attacker can always do this). */
+async function reencode(text, change) {
+  const m = await core.decodeMessage(text);
+  const next = change(Object.assign({}, m, { payload: new Uint8Array(m.payload) }));
+  return core.encodeMessage(next);
+}
+
+test('the same secret gives Same on both sides', async () => {
+  const r = await runPair({ secretA: D, secretB: D });
+  assert.deepStrictEqual([r.a, r.b], ['same', 'same']);
+});
+
+test('different secrets give Different on both sides', async () => {
+  const r = await runPair({ secretA: D, secretB: 'domain:example.org' });
+  assert.deepStrictEqual([r.a, r.b], ['different', 'different']);
+});
+
+test('normalisation variants compare as Same (e.g. https://www.Example.com/ and example.com)', async () => {
+  const pairs = [
+    ['https://www.Example.com/', 'example.com'],
+    ['WWW.EXAMPLE.COM', 'http://example.com/path?x=1'],
+    ['bücher.example', 'https://www.xn--bcher-kva.example/'],
+  ];
+  for (const [x, y] of pairs) {
+    const a = core.domainSecret(core.normaliseDomain(x).value);
+    const b = core.domainSecret(core.normaliseDomain(y).value);
+    const r = await runPair({ secretA: a, secretB: b });
+    assert.deepStrictEqual([r.a, r.b], ['same', 'same'], `${x} vs ${y}`);
+  }
+});
+
+test('near-miss domains compare as Different', async () => {
+  for (const other of ['example.co', 'examp1e.com', 'shop.example.com', 'example.com.example']) {
+    const r = await runPair({ secretA: D, secretB: core.domainSecret(core.normaliseDomain(other).value) });
+    assert.deepStrictEqual([r.a, r.b], ['different', 'different'], other);
+  }
+});
+
+test('different deal references never match, even with the same secret', async () => {
+  const t = await themis();
+  for (const [d1, d2] of [['SFT-001', 'SFT-002'], ['SFT-001', 'SFT-0010'], ['A', 'B']]) {
+    const A = t.createComparator();
+    const B = t.createComparator();
+    A.append(core.comparedSecretBytes(d1, D));
+    B.append(core.comparedSecretBytes(d2, D));
+    const m4 = B.proceed(A.proceed(B.proceed(A.begin())));
+    A.proceed(m4);
+    assert.strictEqual(A.compareEqual(), false, `${d1} vs ${d2}`);
+    assert.strictEqual(B.compareEqual(), false, `${d1} vs ${d2}`);
+    A.destroy();
+    B.destroy();
+  }
+});
+
+test('a block for another deal is rejected without spoiling the run', async () => {
+  const { A, B } = await pair();
+  const { A: X } = await pair(D, D, 'SFT-999');
+  const foreign = await X.start();
+  await assert.rejects(B.receive(foreign), expectCode('wrong-deal'));
+  const m1 = await A.start();
+  const r2 = await B.receive(m1);
+  const r3 = await A.receive(r2.outgoing);
+  const r4 = await B.receive(r3.outgoing);
+  const r5 = await A.receive(r4.outgoing);
+  assert.deepStrictEqual([r5.result, r4.result], ['same', 'same']);
+});
+
+test('out-of-order blocks are rejected', async () => {
+  const { A, B } = await pair();
+  const m1 = await A.start();
+  const r2 = await B.receive(m1);
+  const r3 = await A.receive(r2.outgoing);
+  // Responder already handled step 1; giving it step 1 again (a replay) is out of order.
+  await assert.rejects(B.receive(m1), expectCode('order'));
+  // A fresh responder must start with step 1, not step 3.
+  const { B: B2 } = await pair();
+  await assert.rejects(B2.receive(r3.outgoing), expectCode('order'));
+  // A fresh initiator that started must get step 2, not step 4.
+  const r4 = await B.receive(r3.outgoing);
+  const { A: A2 } = await pair();
+  await A2.start();
+  await assert.rejects(A2.receive(r4.outgoing), expectCode('order'));
+});
+
+test('your own block pasted back is rejected', async () => {
+  const { A, B } = await pair();
+  const m1 = await A.start();
+  await assert.rejects(A.receive(m1), expectCode('own-message'));
+  const r2 = await B.receive(m1);
+  await assert.rejects(B.receive(r2.outgoing), expectCode('own-message'));
+});
+
+test('a block from another run of the same deal is rejected', async () => {
+  const one = await pair();
+  const two = await pair();
+  const m1a = await one.A.start();
+  const m1b = await two.A.start();
+  const r2a = await one.B.receive(m1a);
+  const r2b = await two.B.receive(m1b);
+  await assert.rejects(one.A.receive(r2b.outgoing), expectCode('wrong-run'));
+  const r3a = await one.A.receive(r2a.outgoing);
+  assert.ok(r3a.outgoing);
+});
+
+test('copy-paste damage is caught by the check code', async () => {
+  const { A, B } = await pair();
+  const m1 = await A.start();
+  const parts = m1.split('|');
+  const p = parts[5];
+  parts[5] = p.slice(0, 10) + (p[10] === 'A' ? 'B' : 'A') + p.slice(11);
+  await assert.rejects(B.receive(parts.join('|')), expectCode('checksum'));
+  assert.strictEqual(B.state, 'new');
+});
+
+/** Run a check, flipping one bit of the payload of one step (with a valid check code). */
+async function tamperedRun(secretA, secretB, step, pos) {
+  try {
+    const r = await runPair({
+      secretA,
+      secretB,
+      tamper: (s, text) =>
+        s === step
+          ? reencode(text, (m) => {
+              m.payload[pos] ^= 0x01;
+              return m;
+            })
+          : text,
+    });
+    return [r.a, r.b];
+  } catch (e) {
+    assert.ok(e instanceof core.BlindmatchError && e.code === 'protocol', String(e));
+    return ['stopped', 'stopped'];
+  }
+}
+
+test('tampering with any byte of any block never makes different entries look Same', async () => {
+  let runs = 0;
+  const tally = {};
+  for (const step of [1, 2, 3, 4]) {
+    for (let pos = 0; pos < core.STEP_PAYLOAD_BYTES[step]; pos++) {
+      const [a, b] = await tamperedRun(D, 'domain:example.org', step, pos);
+      runs++;
+      assert.notStrictEqual(a, 'same', `step ${step} byte ${pos}: initiator reported Same`);
+      assert.notStrictEqual(b, 'same', `step ${step} byte ${pos}: responder reported Same`);
+      tally[`${a}/${b}`] = (tally[`${a}/${b}`] || 0) + 1;
+    }
+  }
+  assert.strictEqual(runs, 192 + 352 + 256 + 96);
+  console.log(`     ${runs} tampered runs with different entries: ${JSON.stringify(tally)}`);
+});
+
+test('tampering with equal entries is always noticed by at least one side', async () => {
+  let runs = 0;
+  const tally = {};
+  for (const step of [1, 2, 3, 4]) {
+    for (let pos = 0; pos < core.STEP_PAYLOAD_BYTES[step]; pos += 3) {
+      const [a, b] = await tamperedRun(D, D, step, pos);
+      runs++;
+      assert.ok(!(a === 'same' && b === 'same'), `step ${step} byte ${pos}: tampering went unnoticed`);
+      tally[`${a}/${b}`] = (tally[`${a}/${b}`] || 0) + 1;
+    }
+  }
+  assert.strictEqual(runs, 64 + 118 + 86 + 32);
+  console.log(`     ${runs} tampered runs with equal entries: ${JSON.stringify(tally)}`);
+});
+
+test('wrong protocol, wrong version and non-blindmatch text are rejected', async () => {
+  const { A, B } = await pair();
+  const m1 = await A.start();
+  await assert.rejects(B.receive(m1.replace('|v1|', '|v2|')), expectCode('version'));
+  await assert.rejects(B.receive('hello there'), expectCode('not-blindmatch'));
+  await assert.rejects(B.receive(''), expectCode('empty'));
+});
+
+test('truncated, padded or wrongly sized blocks are rejected', async () => {
+  const { A, B } = await pair();
+  const m1 = await A.start();
+  await assert.rejects(B.receive(m1.slice(0, -5)), (e) => e.code === 'malformed' || e.code === 'checksum');
+  await assert.rejects(B.receive(m1 + '|extra'), expectCode('malformed'));
+  const shorter = await reencode(m1, (m) => Object.assign(m, { payload: m.payload.slice(0, 100) }));
+  await assert.rejects(B.receive(shorter), expectCode('malformed'));
+  const longer = await reencode(m1, (m) => Object.assign(m, { payload: new Uint8Array(300) }));
+  await assert.rejects(B.receive(longer), expectCode('malformed'));
+  assert.strictEqual(B.state, 'new');
+});
+
+test('spaces and line breaks added by a chat app are ignored', async () => {
+  const wrap = (s) => s.replace(/(.{37})/g, '$1\n  ');
+  const r = await runPair({ secretA: D, secretB: D, tamper: (step, text) => (step % 2 ? wrap(text) : ' ' + text + '\n') });
+  assert.deepStrictEqual([r.a, r.b], ['same', 'same']);
+});
+
+test('finished and failed runs refuse further blocks; roles are enforced', async () => {
+  const r = await runPair({ secretA: D, secretB: D });
+  await assert.rejects(r.A.receive(r.blocks[3]), expectCode('state'));
+  await assert.rejects(r.B.receive(r.blocks[2]), expectCode('state'));
+  const { A, B } = await pair();
+  await assert.rejects(B.start(), expectCode('role'));
+  await assert.rejects(A.receive(r.blocks[1]), expectCode('state'));
+  await A.start();
+  await assert.rejects(A.start(), expectCode('state'));
+});
+
+test('block sizes do not depend on the length of the secret', async () => {
+  const short = await runPair({ secretA: 'domain:a.example', secretB: 'domain:a.example' });
+  const long = await runPair({ secretA: 'domain:' + 'a'.repeat(60) + '.example', secretB: 'domain:b.example' });
+  const sizes = (r) => r.blocks.map((b) => b.length);
+  assert.deepStrictEqual(sizes(short), sizes(long));
+  for (const b of long.blocks) assert.ok(!b.includes('aaaa'), 'no plaintext in blocks');
+});
