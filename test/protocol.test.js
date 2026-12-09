@@ -6,9 +6,9 @@ const { themis, runPair, transportPair } = require('./helpers.js');
 const { runOverTransport } = require('../src/transport.js');
 
 const D = 'domain:example.com';
-const expectCode = (code) => (e) => e instanceof core.BlindmatchError && e.code === code;
+const expectCode = (code) => (e) => e instanceof core.MatchError && e.code === code;
 
-async function pair(secretA = D, secretB = D, deal = 'SFT-001') {
+async function pair(secretA = D, secretB = D, deal = 'DEAL-001') {
   const t = await themis();
   return {
     A: new core.Session({ role: 'initiator', dealRef: deal, canonicalSecret: secretA, createComparator: t.createComparator }),
@@ -56,7 +56,7 @@ test('near-miss domains compare as Different', async () => {
 
 test('different deal references never match, even with the same secret', async () => {
   const t = await themis();
-  for (const [d1, d2] of [['SFT-001', 'SFT-002'], ['SFT-001', 'SFT-0010'], ['A', 'B']]) {
+  for (const [d1, d2] of [['DEAL-001', 'DEAL-002'], ['DEAL-001', 'DEAL-0010'], ['A', 'B']]) {
     const A = t.createComparator();
     const B = t.createComparator();
     A.append(core.comparedSecretBytes(d1, D));
@@ -72,7 +72,7 @@ test('different deal references never match, even with the same secret', async (
 
 test('a block for another deal is rejected without spoiling the run', async () => {
   const { A, B } = await pair();
-  const { A: X } = await pair(D, D, 'SFT-999');
+  const { A: X } = await pair(D, D, 'DEAL-999');
   const foreign = await X.start();
   await assert.rejects(B.receive(foreign), expectCode('wrong-deal'));
   const m1 = await A.start();
@@ -149,7 +149,7 @@ async function tamperedRun(secretA, secretB, step, pos) {
     const r4 = await B.receive(await flip(3, r3.outgoing));
     await A.receive(await flip(4, r4.outgoing));
   } catch (e) {
-    assert.ok(e instanceof core.BlindmatchError && e.code === 'protocol', String(e));
+    assert.ok(e instanceof core.MatchError && e.code === 'protocol', String(e));
   }
   const out = (S) => (S.state === 'done' ? S.result : 'stopped');
   return { a: out(A), b: out(B), codeA: await A.checkCode(), codeB: await B.checkCode() };
@@ -238,11 +238,11 @@ test('a full run over the transport interface, with mistakes pasted along the wa
   assert.strictEqual(await A.checkCode(), await B.checkCode());
 });
 
-test('wrong protocol, wrong version and non-blindmatch text are rejected', async () => {
+test('wrong protocol, wrong version and non-DealCleared text are rejected', async () => {
   const { A, B } = await pair();
   const m1 = await A.start();
   await assert.rejects(B.receive(m1.replace('|v1|', '|v2|')), expectCode('version'));
-  await assert.rejects(B.receive('hello there'), expectCode('not-blindmatch'));
+  await assert.rejects(B.receive('hello there'), expectCode('not-dealcleared'));
   await assert.rejects(B.receive(''), expectCode('empty'));
 });
 

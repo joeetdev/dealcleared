@@ -4,12 +4,12 @@ const crypto = require('crypto');
 const { test } = require('./harness.js');
 const core = require('../src/core.js');
 
-const DEAL = 'SFT-001';
+const DEAL = 'DEAL-001';
 const SECRET = 'domain:example.com';
 
 test('a fresh commitment verifies against its opening', async () => {
   const c = await core.createCommitment(DEAL, SECRET);
-  assert.match(c.line, /^BLINDMATCH-COMMIT-V1\|SFT-001\|[0-9a-f]{64}$/);
+  assert.match(c.line, /^DEALCLEARED-COMMIT-V1\|DEAL-001\|[0-9a-f]{64}$/);
   const r = await core.verifyOpening(c.line, core.formatOpening(c));
   assert.strictEqual(r.valid, true);
   assert.strictEqual(r.secret, SECRET);
@@ -39,11 +39,11 @@ test('an opening with a changed nonce fails', async () => {
 
 test('an opening for a different deal fails', async () => {
   const c = await core.createCommitment(DEAL, SECRET);
-  const other = await core.createCommitment('SFT-002', SECRET);
+  const other = await core.createCommitment('DEAL-002', SECRET);
   const r = await core.verifyOpening(c.line, core.formatOpening(Object.assign({}, other, { nonceHex: c.nonceHex })));
   assert.strictEqual(r.valid, false);
   // Same nonce and secret, but the fingerprint line names another deal:
-  const r2 = await core.verifyOpening(core.formatCommitment('SFT-002', c.commitment), core.formatOpening(c));
+  const r2 = await core.verifyOpening(core.formatCommitment('DEAL-002', c.commitment), core.formatOpening(c));
   assert.strictEqual(r2.valid, false);
 });
 
@@ -63,7 +63,7 @@ test('commitment matches the documented formula, computed independently', async 
   };
   const expected = crypto
     .createHash('sha256')
-    .update(Buffer.concat([lp(Buffer.from('blindmatch-commit-v1')), lp(Buffer.from(DEAL)), lp(Buffer.from(SECRET)), lp(nonce)]))
+    .update(Buffer.concat([lp(Buffer.from('dealcleared-match-commit-v1')), lp(Buffer.from(DEAL)), lp(Buffer.from(SECRET)), lp(nonce)]))
     .digest('hex');
   assert.strictEqual(await core.computeCommitment(DEAL, SECRET, new Uint8Array(nonce)), expected);
   await assert.rejects(core.computeCommitment(DEAL, SECRET, new Uint8Array(31)), (e) => e.code === 'bad-nonce');
@@ -73,7 +73,7 @@ test('fingerprint lines survive chat line-wrapping and reject malformed input', 
   const c = await core.createCommitment(DEAL, SECRET);
   const wrapped = c.line.slice(0, 30) + '\n  ' + c.line.slice(30);
   assert.deepStrictEqual(core.parseCommitment(wrapped), { dealRef: DEAL, commitment: c.commitment });
-  for (const bad of ['', 'hello', c.line.slice(0, -1), c.line + '0', c.line.replace('V1', 'V2'), 'BLINDMATCH-COMMIT-V1|sft-001|' + c.commitment]) {
+  for (const bad of ['', 'hello', c.line.slice(0, -1), c.line + '0', c.line.replace('V1', 'V2'), 'DEALCLEARED-COMMIT-V1|deal-001|' + c.commitment]) {
     assert.throws(() => core.parseCommitment(bad), (e) => e.code === 'bad-commitment', bad);
   }
 });
@@ -82,11 +82,11 @@ test('malformed openings are rejected', () => {
   const nonce = 'ab'.repeat(32);
   const bad = [
     '',
-    'deal: SFT-001\nsecret: domain:example.com\nnonce: ' + nonce,
-    'BLINDMATCH-OPENING-V1\ndeal: SFT-001\nsecret: domain:example.com',
-    'BLINDMATCH-OPENING-V1\ndeal: SFT-001\nsecret: domain:example.com\nnonce: 1234',
-    'BLINDMATCH-OPENING-V1\ndeal: SFT-001\ndeal: SFT-002\nsecret: domain:example.com\nnonce: ' + nonce,
-    'BLINDMATCH-OPENING-V1\nrubbish\nnonce: ' + nonce,
+    'deal: DEAL-001\nsecret: domain:example.com\nnonce: ' + nonce,
+    'DEALCLEARED-OPENING-V1\ndeal: DEAL-001\nsecret: domain:example.com',
+    'DEALCLEARED-OPENING-V1\ndeal: DEAL-001\nsecret: domain:example.com\nnonce: 1234',
+    'DEALCLEARED-OPENING-V1\ndeal: DEAL-001\ndeal: DEAL-002\nsecret: domain:example.com\nnonce: ' + nonce,
+    'DEALCLEARED-OPENING-V1\nrubbish\nnonce: ' + nonce,
   ];
   for (const b of bad) assert.throws(() => core.parseOpening(b), (e) => e.code === 'bad-opening', b);
 });

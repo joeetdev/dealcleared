@@ -1,6 +1,9 @@
 # Keep every byte exactly as committed, so hashes match on every platform.
 * text=auto eol=lf
 *.wasm binary
+*.woff2 binary
 vendor/** -text
-index.html -text
+packages/mcp-local/core/** -text
+dealcleared-match.html -text
+dealcleared-match-ellul.html -text
 SHA256SUMS -text

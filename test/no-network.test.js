@@ -2,9 +2,9 @@
 /**
  * The page must make no network connections. Three layers of checks:
  *  1. Static: our own code contains no network API at all, and no external URL.
- *  2. Policy: the released index.html carries a strict CSP (connect-src 'none', default-src
+ *  2. Policy: both released pages carry a strict CSP (connect-src 'none', default-src
  *     'none'), whose hashes match exactly the inline script and style.
- *  3. Runtime: the released index.html script is executed with every network API replaced by a
+ *  3. Runtime: each released page's script is executed with every network API replaced by a
  *     trap, two full checks are run, and the traps must record zero calls.
  * The vendored Emscripten loader contains known, unreachable network code paths; their exact
  * counts are pinned so any change is noticed (the file itself is also hash-pinned).
@@ -17,7 +17,10 @@ const crypto = require('crypto');
 const { test } = require('./harness.js');
 const { ROOT } = require('./helpers.js');
 
-const OUR_FILES = ['src/core.js', 'src/themis.js', 'src/transport.js', 'src/ui.js', 'src/main.js', 'src/page.html', 'src/style.css'];
+const OUR_FILES = [
+  'src/core.js', 'src/themis.js', 'src/transport.js', 'src/ui.js', 'src/main.js', 'src/page.html', 'src/style.css',
+  'src/themes/index.js', 'src/themes/neutral.js', 'src/themes/ellul.js',
+];
 const FORBIDDEN = [
   /\bfetch\s*\(/,
   /XMLHttpRequest/,
@@ -49,7 +52,7 @@ function externalUrls(text) {
 }
 
 const readText = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
-const html = () => readText('index.html');
+const RELEASES = ['dealcleared-match.html', 'dealcleared-match-ellul.html'];
 
 function inlineBlocks(page) {
   const script = /<script>([\s\S]*?)<\/script>/.exec(page);
@@ -109,8 +112,11 @@ test('the vendored Themis loader has exactly the known, unreachable network code
   }
 });
 
-test('the released page carries a strict Content-Security-Policy', () => {
-  const page = html();
+test('both released pages carry a strict Content-Security-Policy', () => {
+  for (const f of RELEASES) checkCsp(readText(f), f);
+});
+
+function checkCsp(page, f) {
   const m = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page);
   assert.ok(m, 'CSP meta tag missing');
   const csp = m[1];
@@ -126,29 +132,41 @@ test('the released page carries a strict Content-Security-Policy', () => {
   assert.strictEqual(d['script-src'].length, 2);
   assert.match(d['script-src'][0], /^'sha256-[A-Za-z0-9+/]{43}='$/);
   assert.strictEqual(d['script-src'][1], "'wasm-unsafe-eval'");
-  assert.ok(!/unsafe-inline|'unsafe-eval'|\*|https?:|data:|blob:/.test(csp), csp);
+  // Only the Ellul theme embeds a font, and only as a data: URL; nothing else may use data: or blob:.
+  assert.deepStrictEqual(d['font-src'], f.endsWith('-ellul.html') ? ['data:'] : ["'none'"], f);
+  const withoutFont = csp.replace(/font-src [^;]+;/, '');
+  assert.ok(!/unsafe-inline|'unsafe-eval'|\*|https?:|data:|blob:/.test(withoutFont), csp);
   // CSP must be the first thing in <head> after the charset, before any style or script.
-  assert.ok(page.indexOf('Content-Security-Policy') < page.indexOf('<style>'));
+  assert.ok(page.indexOf('Content-Security-Policy') < page.indexOf('<style>'), f);
+}
+
+test('CSP hashes match the only inline script and style, in both pages', () => {
+  for (const f of RELEASES) checkHashes(readText(f));
 });
 
-test('CSP hashes match the only inline script and style', () => {
-  const page = html();
+function checkHashes(page) {
   const { script, style } = inlineBlocks(page);
   const h = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('base64');
   assert.ok(page.includes(`'sha256-${h(script)}'`));
   assert.ok(page.includes(`style-src 'sha256-${h(style)}'`));
   assert.strictEqual((page.match(/<script\b/g) || []).length, 2, 'one code script and one data block only');
   assert.strictEqual((page.match(/<style\b/g) || []).length, 1);
-});
+}
 
-test('the page markup references no external resource', () => {
-  const page = html();
-  const { script, style, wasm } = inlineBlocks(page);
-  const markup = page.replace(script, '').replace(style, '').replace(wasm, '');
-  assert.ok(!/\b(src|href|action|srcset|poster|data)\s*=/i.test(markup), 'no src/href/action attributes');
-  assert.ok(!/<(link|img|iframe|object|embed|base|form|audio|video|source)\b/i.test(markup));
-  assert.deepStrictEqual(externalUrls(markup), []);
-  assert.ok(!/url\(|@import/i.test(style));
+test('the page markup references no external resource, in both pages', () => {
+  for (const f of RELEASES) {
+    const page = readText(f);
+    const { script, style, wasm } = inlineBlocks(page);
+    const markup = page.replace(script, '').replace(style, '').replace(wasm, '');
+    assert.ok(!/\b(src|href|action|srcset|poster|data|xlink:href|style)\s*=/i.test(markup), 'no src/href/action/style attributes');
+    assert.ok(!/<(link|img|iframe|object|embed|base|form|audio|video|source|image|use|foreignObject|a)\b/i.test(markup), f);
+    assert.deepStrictEqual(externalUrls(markup), []);
+    // The only url() in the style is the embedded font of the Ellul theme, as a data: URL.
+    const urls = style.match(/url\([^)]*\)/g) || [];
+    assert.strictEqual(urls.length, f.endsWith('-ellul.html') ? 1 : 0, f);
+    for (const u of urls) assert.match(u, /^url\(data:font\/woff2;base64,[A-Za-z0-9+/=]+\)$/);
+    assert.ok(!/@import/i.test(style));
+  }
 });
 
 /** Build a sandbox in which every network API is a trap that records calls. */
@@ -176,7 +194,7 @@ function trappedSandbox() {
     RTCPeerConnection: trap('RTCPeerConnection'),
     Worker: trap('Worker'),
     importScripts: undefined,
-    navigator: { sendBeacon: trap('sendBeacon'), userAgent: 'blindmatch-test' },
+    navigator: { sendBeacon: trap('sendBeacon'), userAgent: 'dealcleared-match-test' },
     localStorage: undefined,
   };
   sandbox.window = sandbox; // look like a browser window to the Emscripten loader
@@ -186,12 +204,12 @@ function trappedSandbox() {
   return { sandbox, calls };
 }
 
-async function runReleasedPage() {
-  const page = html();
+async function runReleasedPage(file) {
+  const page = readText(file);
   const { script, wasm } = inlineBlocks(page);
   const { sandbox, calls } = trappedSandbox();
-  vm.runInContext(script, sandbox, { filename: 'index.html' });
-  const bm = sandbox.blindmatch;
+  vm.runInContext(script, sandbox, { filename: file });
+  const bm = sandbox.dealclearedMatch;
   assert.ok(bm && bm.core && bm.themis, 'page did not expose its modules');
   const bytes = new Uint8Array(Buffer.from(wasm.replace(/\s+/g, ''), 'base64'));
   const t = await bm.themis.loadThemis(bytes);
@@ -211,8 +229,12 @@ async function runReleasedPage() {
   return { same, diff, verified: v.valid, calls, sandbox, wasmSha: t.wasmSha256 };
 }
 
-test('the released page runs full checks with every network API trapped: zero calls', async () => {
-  const r = await runReleasedPage();
+test('both released pages run full checks with every network API trapped: zero calls', async () => {
+  for (const f of RELEASES) await trappedRun(f);
+});
+
+async function trappedRun(f) {
+  const r = await runReleasedPage(f);
   assert.deepStrictEqual(r.same, ['same', 'same']);
   assert.deepStrictEqual(r.diff, ['different', 'different']);
   assert.strictEqual(r.verified, true);
@@ -225,10 +247,10 @@ test('the released page runs full checks with every network API trapped: zero ca
     /* expected */
   }
   assert.deepStrictEqual(r.calls, ['fetch']);
-});
+}
 
 test('the released page loads the WebAssembly embedded in it, matching the pinned hash', async () => {
-  const r = await runReleasedPage();
+  const r = await runReleasedPage(RELEASES[0]);
   const pinned = fs.readFileSync(path.join(ROOT, 'vendor/wasm-themis-0.15.0.sha256'), 'utf8').match(/^([0-9a-f]{64}) {2}libthemis\.wasm$/m)[1];
   assert.strictEqual(r.wasmSha, pinned);
   assert.strictEqual(r.calls.length, 0);

@@ -1,9 +1,10 @@
 {
-  "name": "blindmatch",
-  "version": "1.0.0",
-  "description": "Check whether two parties hold the same secret, revealing only Same or Different. Offline, single file, Themis Secure Comparator.",
+  "name": "dealcleared-match",
+  "version": "1.1.0",
+  "description": "DealCleared Match: check whether two parties hold the same secret, revealing only Same or Different. Offline, single file, Themis Secure Comparator.",
   "license": "Apache-2.0",
   "private": true,
+  "homepage": "https://dealcleared.com/match",
   "engines": {
     "node": ">=20"
   },

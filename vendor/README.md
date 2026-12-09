@@ -1,7 +1,8 @@
 # Vendored code
 
-This folder holds the only third-party code in blindmatch. It is copied byte for byte from the
-published npm package and is never edited.
+This folder holds the only third-party files in DealCleared Match: the Themis cryptography library
+and, for the Ellul Solutions theme only, the Source Sans 3 font. Each is copied byte for byte from
+its official release and is never edited.
 
 ## wasm-themis 0.15.0 (Themis by Cossack Labs, Apache-2.0)
 
@@ -45,7 +46,7 @@ Only **Secure Comparator** is used. Other Themis features in the package (Secure
 Message, Secure Session, key generation) are not loaded.
 
 Upstream's `initialize()` (in the package's `index.js`, not vendored) downloads `libthemis.wasm`
-over the network. blindmatch does not use it. Instead, `src/themis.js` passes the WebAssembly bytes
+over the network. DealCleared Match does not use it. Instead, `src/themis.js` passes the WebAssembly bytes
 in directly through Emscripten's documented `wasmBinary` option, so nothing is downloaded. The
 page also checks the SHA-256 of the WebAssembly bytes against the value above before running them.
 
@@ -53,8 +54,36 @@ page also checks the SHA-256 of the WebAssembly bytes against the value above be
 
 Emscripten's standard loader contains code paths that use `fetch`, `XMLHttpRequest` and
 `WebSocket` (to download the `.wasm` file when it is not provided, for lazily loaded files, and for
-socket emulation). blindmatch never reaches them: the WebAssembly is provided in memory and no
+socket emulation). DealCleared Match never reaches them: the WebAssembly is provided in memory and no
 file system or sockets are used. They are also blocked by the page's Content-Security-Policy
 (`connect-src 'none'`). `test/no-network.test.js` pins the exact number of these occurrences, and
-runs a full comparison from the released `index.html` with every network API replaced by a trap
+runs a full comparison from each release file with every network API replaced by a trap
 that records any call. The test expects zero calls.
+
+## Source Sans 3, release 3.052R (Adobe, SIL Open Font License 1.1)
+
+Used only by the "Ellul Solutions" theme (`dealcleared-match-ellul.html`), where it is embedded in
+the page as a `data:` URL. It is never loaded from a font service or CDN. The neutral release file
+does not contain it.
+
+| | |
+|---|---|
+| Project | https://github.com/adobe-fonts/source-sans |
+| Release | `3.052R` (tag commit `5d173ba058bda87bcff2bb2d53b9d2c59d440ff6`) |
+| Release asset | https://github.com/adobe-fonts/source-sans/releases/download/3.052R/WOFF2-source-sans-3.052R.zip |
+| Release asset SHA-256 | `d7f6724027fe5ca0bab44d6121284f1fa8f66dec5f2864aa969aed347041ac95` |
+| File used | `WOFF2/VF/SourceSans3VF-Upright.ttf.woff2` (variable font, weights 200 to 900) |
+| Licence | SIL Open Font License 1.1: `source-sans-3.052R/OFL.txt`, which is the repository's `LICENSE.md` at tag `3.052R` |
+
+SHA-256 of both files is in `source-sans-3.052R.sha256`. The build refuses to run if either differs,
+and the tests check that the font embedded in the release file is exactly this file.
+
+### Check it yourself
+
+```sh
+curl -LO https://github.com/adobe-fonts/source-sans/releases/download/3.052R/WOFF2-source-sans-3.052R.zip
+sha256sum WOFF2-source-sans-3.052R.zip   # expect d7f67240…ac95
+unzip -o WOFF2-source-sans-3.052R.zip WOFF2/VF/SourceSans3VF-Upright.ttf.woff2
+cmp WOFF2/VF/SourceSans3VF-Upright.ttf.woff2 vendor/source-sans-3.052R/SourceSans3VF-Upright.ttf.woff2 && echo identical
+curl -L https://raw.githubusercontent.com/adobe-fonts/source-sans/3.052R/LICENSE.md | cmp - vendor/source-sans-3.052R/OFL.txt && echo "OFL identical"
+```

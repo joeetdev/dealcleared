@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Entry point of the page bundle. Exposes the modules on globalThis.blindmatch (so they can be
+ * Entry point of the page bundle. Exposes the modules on globalThis.dealclearedMatch (so they can be
  * inspected in the browser console and exercised by the tests) and starts the UI when there is
  * a document.
  */
@@ -8,7 +8,7 @@ const core = require('./core.js');
 const themis = require('./themis.js');
 const transport = require('./transport.js');
 
-globalThis.blindmatch = Object.freeze({ version: core.TOOL_VERSION, core, themis, transport });
+globalThis.dealclearedMatch = Object.freeze({ version: core.TOOL_VERSION, core, themis, transport });
 
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   const boot = () => require('./ui.js').start(document, window);

@@ -5,17 +5,20 @@ const path = require('path');
 const crypto = require('crypto');
 const { test } = require('./harness.js');
 const { ROOT } = require('./helpers.js');
-const { build, sumsFor } = require('../scripts/build.js');
+const { build, sumsFor, mcpCoreFiles, OUTS } = require('../scripts/build.js');
 
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const read = (p) => fs.readFileSync(path.join(ROOT, p));
 
-test('every vendored Themis file matches its pinned SHA-256', () => {
-  const lines = read('vendor/wasm-themis-0.15.0.sha256').toString().trim().split('\n');
-  assert.strictEqual(lines.length, 7);
-  for (const l of lines) {
-    const [hash, file] = l.split('  ');
-    assert.strictEqual(sha(read('vendor/wasm-themis-0.15.0/' + file)), hash, file);
+test('every vendored file (Themis and the font) matches its pinned SHA-256', () => {
+  for (const [sums, dir, n] of [['vendor/wasm-themis-0.15.0.sha256', 'vendor/wasm-themis-0.15.0', 7], ['vendor/source-sans-3.052R.sha256', 'vendor/source-sans-3.052R', 2]]) {
+    const lines = read(sums).toString().trim().split('\n');
+    assert.strictEqual(lines.length, n, sums);
+    for (const l of lines) {
+      const [hash, file] = l.split('  ');
+      assert.strictEqual(sha(read(dir + '/' + file)), hash, file);
+    }
+    assert.deepStrictEqual(fs.readdirSync(path.join(ROOT, dir)).sort(), lines.map((l) => l.split('  ')[1]).sort(), `${dir} holds only pinned files`);
   }
 });
 
@@ -31,22 +34,49 @@ test('the pinned version and hashes are recorded consistently', () => {
   assert.ok(readme.includes('0.15.0'));
 });
 
-test('rebuilding gives a byte-identical index.html', () => {
+test('rebuilding gives byte-identical release files', () => {
   const r = build();
-  assert.strictEqual(Buffer.compare(r.html, read('index.html')), 0, 'index.html is not what the sources build; run node scripts/build.js');
+  assert.deepStrictEqual(OUTS, ['dealcleared-match.html', 'dealcleared-match-ellul.html']);
+  for (const p of r.pages) {
+    assert.strictEqual(Buffer.compare(p.html, read(p.out)), 0, `${p.out} is not what the sources build; run node scripts/build.js`);
+  }
 });
 
-test('the published SHA-256 matches the release file, in SHA256SUMS and the README', () => {
-  const hash = sha(read('index.html'));
-  assert.strictEqual(read('SHA256SUMS').toString(), sumsFor(hash));
-  assert.ok(read('README.md').toString().includes(hash), 'README must publish the index.html SHA-256');
+test('each release file has its own SHA-256 in SHA256SUMS and the README', () => {
+  const pages = OUTS.map((out) => ({ out, sha256: sha(read(out)) }));
+  assert.strictEqual(read('SHA256SUMS').toString(), sumsFor(pages));
+  assert.strictEqual(read('SHA256SUMS').toString().trim().split('\n').length, 2);
+  const readme = read('README.md').toString();
+  for (const p of pages) assert.ok(readme.includes(p.sha256) && readme.includes(p.out), `README must publish the ${p.out} SHA-256`);
 });
 
 test('the build is deterministic', () => {
   const a = build();
   const b = build();
-  assert.strictEqual(a.sha256, b.sha256);
-  assert.strictEqual(Buffer.compare(a.html, b.html), 0);
+  for (let i = 0; i < a.pages.length; i++) {
+    assert.strictEqual(a.pages[i].sha256, b.pages[i].sha256);
+    assert.strictEqual(Buffer.compare(a.pages[i].html, b.pages[i].html), 0);
+  }
+});
+
+test('the MCP package uses the core unchanged (byte-identical copies)', () => {
+  const files = mcpCoreFiles();
+  assert.ok(files.length >= 10);
+  for (const [dest, bytes] of files) {
+    assert.strictEqual(Buffer.compare(read(dest), bytes), 0, `${dest} differs from its source; run node scripts/build.js`);
+  }
+});
+
+test('no GitHub Pages, no .nojekyll, no index.html left over', () => {
+  assert.ok(!fs.existsSync(path.join(ROOT, '.nojekyll')));
+  assert.ok(!fs.existsSync(path.join(ROOT, 'index.html')));
+  const docs = ['README.md', 'SECURITY.md', 'NOTICE', 'docs/ARCHITECTURE.md', 'docs/API.md', 'docs/SECURITY-REVIEW.md', 'packages/mcp-local/README.md'];
+  for (const d of docs) {
+    if (!fs.existsSync(path.join(ROOT, d))) continue;
+    const t = read(d).toString();
+    if (d === 'docs/SECURITY-REVIEW.md') continue; // records the removal itself
+    assert.ok(!/github pages|nojekyll|SFT-0/i.test(t), `${d} still mentions GitHub Pages, .nojekyll or SFT-`);
+  }
 });
 
 test('no third-party dependencies and no CI workflows', () => {
