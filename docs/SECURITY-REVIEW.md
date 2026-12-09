@@ -95,3 +95,78 @@ normalisation (`@`, paths, ports, trailing dots, `www.`, IDN and punycode) agree
 and Chromium on 49 cases; the MCP server's line-size limit, batch refusal, no-network trap, safe
 opening file names and the opening never reaching the assistant; layout at 390 and 1280 px with
 maximum-length input; and "Start over" leaving no entry behind.
+
+## 5. Closing what was previously untested
+
+After section 4, four things were still listed as untested. Each was then checked.
+
+### 5.1 Firefox and WebKit
+
+Firefox 155 and WebKit 26.6 were installed for the same Playwright version and the whole browser
+test was run in all three engines. Every engine is now required by default.
+
+- **WebKit:** passed first time.
+- **Firefox:** six tests failed at first. All six came from the test harness, not the page.
+  - In Firefox, typing into a window that is not in front goes to whatever element has focus there.
+    Two automated "people" in two windows hit this; a person typing into the window in front of them
+    does not. The harness now brings each party's window to the front and clicks or taps into a box
+    before typing, as a person would.
+  - The keyboard test now starts from the page heading, not from `blur()`.
+- **Phones:** a seventh test was added: a full check on a phone with touch input (a Pixel 7 profile
+  in Chromium, an iPhone 15 profile in WebKit, and a touch-enabled 390px window in Firefox, which
+  has no mobile mode).
+
+Result: 14 of 14 in each engine. The branded Chrome, Edge and Safari apps and physical devices use
+these engines but were not driven directly.
+
+### 5.2 The hosted copy (acceptance B2 and B3)
+
+- **Not live:** `dealcleared.com` is delegated to Cloudflare but has no A, AAAA or CNAME record, so
+  nothing is served yet and nothing can be checked.
+- **Checker ready:** `scripts/check-hosted.js` (`npm run check:hosted`) checks a hosted copy. It
+  fetches `/match` and requires the body's SHA-256 to equal `SHA256SUMS` and a strict
+  Content-Security-Policy *header*. Its logic is tested against the real release file, a one-byte
+  change, a missing or weak header, the wrong file and a 404.
+- **Still open:** run the checker once the deployment is live.
+
+### 5.3 A non-technical user (acceptance A7)
+
+A separate agent that had not built the page played two non-technical users. It used only the text
+on the page, in Chromium (1280px and 390px), Firefox and WebKit, with both themes.
+
+- **What worked:** both reached the right result and matching check codes in every run.
+- **What it found:** what happens when people make mistakes. Each finding below was fixed, and the
+  browser test "guidance for common mistakes" (or the test named in the row) checks the fix.
+
+| # | Finding | Severity | Fix |
+|---|---|---|---|
+| 5.3.1 | A link to a page on a shared site (a social network page, say) was accepted with only a general note, so every buyer on that site would match. | Blocker | The domain step tells people to enter the buyer's own website and never a page on a shared site. The ignored path is shown as a red warning naming the risk. The confirmation tick-box now reads "this is the buyer's own website (not a shared site …)". There is no built-in list of real platform domains, because the project rule forbids real company names in the product. If the owner approves one, each listed domain could get a specific warning. |
+| 5.3.2 | If both people chose "The other side starts", both waited for ever. | Blocker | Step 1 says that exactly one of you picks "I start". The waiting text says what to do if nothing arrives. |
+| 5.3.3 | During a check the page still showed "already checked once… one retry", a greyed retry tick-box and a greyed start button. | Major | While a check runs the page shows only the blocks and "Check in progress". |
+| 5.3.4 | After "Different", nothing said how to retry. | Major | The result explains the retry. |
+| 5.3.5 | A used-up deal was refused only at the comparison step. | Major | It is refused in step 1. The start and wait lines are removed when the limit is reached. Test: "a third run … is refused, already in step 1". |
+| 5.3.6 | "Start over" mid-check had no confirmation, and the other side saw "Out of order". | Major | "Start over" mid-check asks "Stop this check?". The other side sees "This is the first block of a new check. If the other side pressed Start over…". |
+| 5.3.7 | Reloading the page (common on phones) silently lost a check. | Major | The browser warns before leaving mid-check, and the page says to keep it open. |
+| 5.3.8 | "Out of order: expected step 4, but this is step 2" was jargon. | Major | It now reads "This is an older block that you have already used. Paste the newest block…: it says step 4 of 4." Test: `protocol.test.js`. |
+| 5.3.9 | Different deal references were named, with no fix offered. | Major | The page says how to agree one. |
+| 5.3.10 | A block or fingerprint copied with a chat-app prefix ("Alex: …") was refused. | Major | Text before the block or fingerprint is ignored. Several blocks pasted at once are refused. Test: `protocol.test.js`. |
+| 5.3.11 | The check-code step was vague ("read", "relayed"). | Major | It now reads: "If both codes and both results match, the result is genuine. If not, … treat the check as failed." |
+| 5.3.12 | Fingerprint errors used "DEAL-001" and "64 characters", even for an empty box. | Minor | An empty box gets its own message. The other messages no longer cite an example reference. |
+| 5.3.13 | The placeholder "DEAL-001" looked pre-filled. | Minor | Placeholders now describe what to type. |
+| 5.3.14 | "I have saved my opening" could be ticked without downloading anything, and "opening" was jargon. | Minor | The file is now called the "proof file (opening)" and is marked private. Its tick-box works only after the download. The record is described as safe to share. |
+| 5.3.15 | New blocks and the result could appear off-screen. | Minor | Both are scrolled into view. |
+| 5.3.16 | "Only the starter has to tick the retry box." | Not reproduced | The other side's page refuses a second run without its own tick (checked). The agent likely used a fresh browser profile; the run limit is per browser by design. |
+| 5.3.17 | The status line and some labels were jargon. **The international-domain note told people to "confirm the xn-- form with the other side", which would reveal the domain.** | Minor (the last part: Major) | Plain status line and labels. The note now says to check the address yourself and not to post it in the chat. The test checks that the old sentence is gone. |
+| 5.3.18 | Tick-boxes were small tap targets on phones. | Minor | They are now 22px. |
+
+A real user test with people is still worth doing before launch. This walkthrough stands in for one
+but does not replace it.
+
+### 5.4 Outside this repository
+
+These were not done here, and why:
+
+- **The public `dealcleared.com/mcp` and the site (acceptance C3–C5 and D):** they are not in this
+  repository.
+- **Publishing `dealcleared-match-mcp` to npm:** this needs the owner's npm account, and it is an
+  outward action for the owner to take.

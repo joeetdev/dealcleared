@@ -158,6 +158,13 @@ function start(doc, win) {
     const role = radio('role');
     if (!role) return setError('deal-error', 'Choose who starts. Agree this with the other side in the chat.');
     const mode = radio('mode') || 'domain';
+    const used = ledger.status(d.value);
+    if (used.refused) {
+      return setError(
+        'deal-error',
+        `Deal ${d.value} has already been checked ${used.runs} times in this browser, which is the limit (one check and one agreed retry). Agree a new deal reference only if this is genuinely a different deal.`
+      );
+    }
     setError('deal-error', '');
     state.dealRef = d.value;
     state.role = role === 'responder' ? 'responder' : 'initiator';
@@ -237,12 +244,15 @@ function start(doc, win) {
       state.readback = core.displayDomain(a);
       const notes = [];
       if (a.dropped) {
-        notes.push(`We ignored "${a.dropped}". Only the domain is compared, so two buyers on the same shared website or platform would count as the Same.`);
+        notes.push(
+          `We ignored "${a.dropped}": only ${a.value} is compared. If ${a.value} is a shared site (a social network, marketplace, listings site or webmail), ` +
+            `every buyer on it would count as the Same. In that case, start over and enter the buyer's own website instead.`
+        );
       }
       if (a.international) {
         notes.push(
           `This is an international domain name. It is shown as ${a.unicode} and compared in its standard form, ${a.value}. ` +
-            'Letters from other alphabets can look identical (for example Latin "a" and Cyrillic "а"), so if in doubt, confirm the xn-- form with the other side.'
+            'Letters from other alphabets can look identical (for example Latin "a" and Cyrillic "а"), so check carefully that this is the address you mean. Do not post it in the chat.'
         );
       }
       state.readbackNote = notes.join(' ');
@@ -260,6 +270,7 @@ function start(doc, win) {
     $('readback-value').textContent = state.readback;
     $('readback-deal').textContent = state.dealRef;
     $('readback-note').textContent = state.readbackNote;
+    $('readback-note').className = state.mode === 'domain' && /We ignored/.test(state.readbackNote) ? 'note warn' : 'note';
     show($('readback-note'), !!state.readbackNote);
     show($('readback'));
     $('readback-ok').focus();
@@ -281,11 +292,12 @@ function start(doc, win) {
 
   $('my-commit-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('my-commit', /** @type {HTMLButtonElement} */ (e.currentTarget)));
   $('opening-download').addEventListener('click', () => {
-    download(`dealcleared-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
+    download(`dealcleared-proof-PRIVATE-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
+    $('opening-saved').disabled = false;
   });
 
   $('seal-next').addEventListener('click', () => {
-    if (!$('opening-saved').checked) return setError('seal-error', 'Save your opening first, and tick the box to confirm.');
+    if (!$('opening-saved').checked) return setError('seal-error', 'Download your proof file first, keep it somewhere safe, and tick the box to confirm.');
     let theirs;
     try {
       theirs = core.parseCommitment($('their-commit').value);
@@ -293,7 +305,10 @@ function start(doc, win) {
       return setError('seal-error', e.message);
     }
     if (theirs.dealRef !== state.dealRef) {
-      return setError('seal-error', `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}.`);
+      return setError(
+        'seal-error',
+        `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}. Agree one reference in the chat; whoever typed it differently presses "Start over" and seals again.`
+      );
     }
     if (theirs.commitment === must(state.commitment).commitment) {
       return setError('seal-error', 'That is your own fingerprint. Paste the one the other side posted.');
@@ -329,19 +344,32 @@ function start(doc, win) {
   function showCompare() {
     show($('sec-compare'));
     const st = refreshLimit();
+    if (st.refused) {
+      $('compare-intro').textContent = 'No more checks are allowed for this deal in this browser.';
+      show($('compare-start'), false);
+      return;
+    }
     if (state.role === 'initiator') {
       $('compare-intro').textContent = 'When the other side is ready, start the comparison. You will send two blocks and receive two.';
       show($('compare-start'));
-      $('compare-start').disabled = st.refused;
+      $('compare-start').disabled = false;
     } else {
-      $('compare-intro').textContent = 'Wait for the other side to send the first block, then paste it below. You will receive two blocks and send two.';
+      $('compare-intro').textContent =
+        'Wait for the other side to send the first block, then paste it below. You will receive two blocks and send two. ' +
+        'Nothing arriving? Check in the chat that exactly one of you chose "I start". If you both chose "The other side starts", one of you presses "Start over" and picks "I start".';
       show($('compare-start'), false);
-      if (st.refused) setError('compare-error', 'No more checks are allowed for this deal in this browser.');
-      else beginRun();
+      beginRun();
     }
   }
 
   $('compare-start').addEventListener('click', () => beginRun());
+
+  /** While a check runs, show only the blocks: no counts, retry box or start button. */
+  function inProgress() {
+    show($('compare-start'), false);
+    show($('retry-row'), false);
+    $('limit-status').textContent = 'Check in progress. Keep this page open until you see the result.';
+  }
 
   /** @param {string} text */
   function addProgress(text) {
@@ -362,6 +390,7 @@ function start(doc, win) {
       }
       $('compare-start').disabled = true;
       $('retry-agreed').disabled = true;
+      inProgress();
     }
     state.session = new core.Session({
       role: state.role,
@@ -376,6 +405,7 @@ function start(doc, win) {
         $('out-block').value = block;
         $('out-label').textContent = `Send this block to the other side (step ${info.step} of ${info.totalSteps})`;
         show($('out-box'));
+        $('out-box').scrollIntoView({ block: 'center' });
       },
       ask: (info) =>
         new Promise((resolve) => {
@@ -411,10 +441,10 @@ function start(doc, win) {
           retryAgreed = $('retry-agreed').checked;
           ledger.assertAllowed(state.dealRef, { retryAgreed });
           $('retry-agreed').disabled = true;
+          inProgress();
         },
         countRun: async () => {
           ledger.begin(state.dealRef, { retryAgreed });
-          refreshLimit();
         },
         onProgress: (ev) => addProgress(ev.type === 'sent' ? `Step ${ev.step}: block ready to send.` : `Step ${ev.step}: block received and checked.`),
       });
@@ -463,8 +493,16 @@ function start(doc, win) {
       $('result-explain').textContent += ' Send the last block above to the other side so they see the result too.';
     }
     $('result-explain').textContent +=
-      ' Now read your check code to each other. If the codes or results differ, a block was changed or relayed on the way: treat the check as failed.';
+      ' Now tell each other your check code and your result, ideally by phone. If both codes and both results match, the result is genuine. If not, someone changed or intercepted the blocks on the way: treat the check as failed.';
+    const st = ledger.status(state.dealRef);
+    $('result-retry').textContent =
+      st.storageAvailable && st.runs >= core.MAX_RUNS_PER_DEAL
+        ? 'This was the last check allowed for this deal.'
+        : 'If one of you made a typo, agree in the chat, then both press "Start over" and tick "Both parties have agreed to a retry" when you compare. You get one retry.';
+    $('limit-status').textContent = 'This check is finished.';
     show($('sec-result'));
+    $('sec-result').scrollIntoView({ block: 'start' });
+    $('result-value').focus();
   }
 
   $('record-download').addEventListener('click', () => {
@@ -488,7 +526,19 @@ function start(doc, win) {
 
   /* ---------------------------------------------------------- reset */
 
+  /** A check has been sealed or started and has no result yet. */
+  const checkInProgress = () => !!state.commitment && !state.result;
+
+  // Warn before the page is closed or reloaded mid-check: the posted fingerprint would be lost.
+  win.addEventListener('beforeunload', (e) => {
+    if (checkInProgress()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
   $('reset').addEventListener('click', () => {
+    if (state.session && !state.result && !win.confirm('Stop this check? The other side will have to start over too.')) return;
     if (state.transport) state.transport.close();
     // Wipe the comparator (it holds the compared value in WebAssembly memory) and every trace of
     // the entry in the page: the inputs, the read-back and any chosen list values.
@@ -502,10 +552,11 @@ function start(doc, win) {
     for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block', 'verify-commit', 'verify-opening', 'verify-file']) {
       $(id).value = '';
     }
-    for (const id of ['readback-value', 'readback-deal', 'readback-note', 'result-value', 'result-explain', 'check-code', 'verify-result', 'limit-status']) {
+    for (const id of ['readback-value', 'readback-deal', 'readback-note', 'result-value', 'result-explain', 'result-retry', 'check-code', 'verify-result', 'limit-status']) {
       $(id).textContent = '';
     }
     for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
+    $('opening-saved').disabled = true; // until the proof file is downloaded again
     // Back to the defaults, so a fresh choice of who starts is made each time.
     for (const el of doc.querySelectorAll('input[name="role"]')) /** @type {HTMLInputElement} */ (el).checked = false;
     /** @type {HTMLInputElement} */ (doc.querySelector('input[name="mode"][value="domain"]')).checked = true;
@@ -563,7 +614,8 @@ function start(doc, win) {
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       themis = await loadThemis(bytes);
-      status.textContent = `Ready. Running offline. Themis Secure Comparator (wasm-themis ${themis.version}) loaded, SHA-256 checked.`;
+      status.textContent = 'Ready. This page works offline: nothing you type here leaves your computer. (Its cryptography library was checked against its published fingerprint.)';
+      status.title = `Themis Secure Comparator (wasm-themis ${themis.version}) loaded, SHA-256 checked.`;
       status.className = 'status ok';
       lockSection('sec-deal', false);
       $('deal-ref').focus();

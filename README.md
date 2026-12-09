@@ -17,8 +17,8 @@ There are two release files. They are the same page with the same code; only the
 
 | File | Look | SHA-256 |
 |---|---|---|
-| `dealcleared-match.html` | DealCleared (neutral, the default) | `aba78184ca4d941d82e59b37f46f36d0e977aa46a7acb057b44772d559b2beba` |
-| `dealcleared-match-ellul.html` | Ellul Solutions | `c3d7b827cb9c9f69fd50257da3ac2c5f6dcd29bff6c08e6671115b7d7bde0f30` |
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `01610839a4fda6090fc1162344fd9919358b5ca3e3dd73a90b5fd6926675d998` |
+| `dealcleared-match-ellul.html` | Ellul Solutions | `c55c4c3223adbd2b621955fe2550a2a03bc28ecd62478fa5ba491c661aa5c483` |
 
 Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
 
@@ -121,7 +121,8 @@ DealCleared Match.
 ## Before you start: agree these in the chat
 
 - the **deal reference** (letters, digits, `-` and `_`, no spaces, for example `DEAL-001`);
-- **who starts** (sends the first block);
+- **who starts** (sends the first block). Exactly one of you picks "I start"; if you both wait,
+  nothing happens;
 - **what you are comparing**: a website domain, or choices from a list. If a list, check that you
   both see the same *list fingerprint* on the page.
 
@@ -139,8 +140,9 @@ DealCleared Match.
    - The page reads it back: "You are checking: example.com". Tick to confirm, then **Seal it**.
 4. **Sealed fingerprints.**
    - Copy your fingerprint (it starts `DEALCLEARED-COMMIT-V1|`) and post it in the chat.
-   - **Download your opening** and keep it somewhere private. Only share it if you later need to
-     prove what you entered.
+   - **Download your proof file** (also called the *opening*) and keep it somewhere private. Never
+     post it in the chat: it contains your entry. Only share it if you later need to prove what you
+     entered. The page lets you continue only after you have downloaded it.
    - Paste the other side's fingerprint from the chat.
 5. **Compare.** The person who starts clicks **Start the comparison**. Then, in turn:
    - copy the block the page shows you and send it in the chat;
@@ -172,7 +174,7 @@ support, which every current mainstream browser has. What has actually been test
   Safari) through Playwright, for both release files, at phone (390px) and desktop (1280px) widths,
   and once more as a phone with touch input (a Pixel 7 profile in Chromium, an iPhone 15 profile in
   WebKit, a touch-enabled 390px window in Firefox). Last run: Chromium 158, Firefox 155 and WebKit
-  26.6, 13 of 13 tests each.
+  26.6, 14 of 14 tests each.
 - **What that does not cover:** the branded Chrome, Edge and Safari apps themselves, and physical
   phones and tablets. They use these same engines, but the test drives the engines, not the shipped
   apps on real devices. A trial check with a colleague on your own devices is the final check.
@@ -213,7 +215,7 @@ You do not need to take our word for any of this.
    [`vendor/README.md`](vendor/README.md) gives the download addresses, checksums and the commands
    to compare every file yourself. The WebAssembly file's SHA-256 is
    `74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988`. The page checks this itself
-   before running it, and says so at the top.
+   before running it, and refuses to start if it differs; the status line at the top says it was checked.
 3. **Run it offline.** Disconnect from the internet and open the file. It works. The page also
    carries a strict Content-Security-Policy (`default-src 'none'; connect-src 'none'`), so the
    browser itself blocks any attempt by the page to connect anywhere. In your browser's developer
@@ -225,7 +227,7 @@ You do not need to take our word for any of this.
    node test/run.js
    ```
 
-   It should end with `ALL 100 TESTS PASSED`. The runner checks that each test file ran the expected
+   It should end with `ALL 102 TESTS PASSED`. The runner checks that each test file ran the expected
    number of tests, not just that nothing crashed. The tests cover:
    - same entries give Same, different give Different, across spelling variants;
    - different deal references never match;

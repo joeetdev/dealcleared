@@ -46,7 +46,7 @@ const ENGINES = explicit || ['chromium', 'firefox', 'webkit'];
 // Every engine listed is required. To run fewer on purpose, name them in DCM_BROWSERS.
 
 /** Tests per engine; the run fails unless exactly this many ran and passed in every engine used. */
-const EXPECTED_PER_ENGINE = 13;
+const EXPECTED_PER_ENGINE = 14;
 
 /** Phone profiles: a real device profile where the engine supports one (Firefox has no mobile mode). */
 const PHONE = {
@@ -78,6 +78,7 @@ async function newParty(browser, name, log, file, viewport = { width: 1280, heig
   });
   page.on('websocket', (w) => log.responses.push(`${name}: websocket ${w.url()}`));
   page.on('pageerror', (e) => log.errors.push(`${name}: ${e.message}`));
+  page.on('dialog', (d) => d.accept()); // "Stop this check?" on Start over mid-check
   page.on('console', (m) => {
     if (m.type() === 'error') log.errors.push(`${name} console: ${m.text()}`);
   });
@@ -227,17 +228,116 @@ async function runEngine(engine, browser) {
     assert.strictEqual(rb, 'Different');
   });
 
-  await T('a third run of the same deal is refused', async () => {
-    await fullCheck(browser, log, { deal: 'E2E-001', domainA: 'example.com', domainB: 'example.com', reuse: parties });
-    assert.ok(await parties.a.page.isDisabled('#compare-start'), 'start button should be disabled');
-    const status = await parties.a.page.textContent('#limit-status');
-    assert.match(status, /No more checks/);
+  await T('a third run of the same deal is refused, already in step 1', async () => {
+    for (const p of [parties.a, parties.b]) {
+      await front(p);
+      await p.page.click('#reset');
+      await p.page.fill('#deal-ref', 'E2E-001');
+      await p.page.check(`input[name=role][value=${p === parties.a ? 'initiator' : 'responder'}]`);
+      await p.page.click('#deal-next');
+      assert.match(await p.page.textContent('#deal-error'), /already been checked 2 times/);
+      assert.strictEqual(await p.page.isVisible('#sec-entry'), false, 'no entry may be asked for a used-up deal');
+    }
+  });
+
+  await T('guidance for common mistakes (from the non-technical walkthrough)', async () => {
+    const glog = newLog();
+    const a = await newParty(browser, 'A', glog, NEUTRAL);
+    const b = await newParty(browser, 'B', glog, NEUTRAL);
+    // Both choose "The other side starts": the waiting text says what to do.
+    for (const p of [a, b]) {
+      await front(p);
+      await p.page.fill('#deal-ref', 'E2E-GUIDE');
+      await p.page.check('input[name=role][value=responder]');
+      await p.page.click('#deal-next');
+      // A link to a page on a shared site: the ignored path is shown as a warning.
+      await p.page.fill('#domain-1', 'https://social.example/examplebuyer');
+      await p.page.fill('#domain-2', 'social.example/examplebuyer');
+      await p.page.click('#entry-check');
+      assert.strictEqual(await p.page.getAttribute('#readback-note', 'class'), 'note warn');
+      assert.match(await p.page.textContent('#readback-note'), /every buyer on it would count as the Same/);
+      assert.match(await p.page.textContent('label:has(#readback-ok)'), /not a shared site/);
+      // The international-domain note must never tell people to post the domain.
+      assert.ok(!/confirm the xn-- form with the other side/.test(await p.page.textContent('body')));
+      await p.page.check('#readback-ok');
+      await p.page.click('#entry-seal');
+      // The proof file must be downloaded before it can be ticked as saved.
+      assert.strictEqual(await p.page.isDisabled('#opening-saved'), true);
+      await Promise.all([p.page.waitForEvent('download'), p.page.click('#opening-download')]);
+      assert.strictEqual(await p.page.isDisabled('#opening-saved'), false);
+      await p.page.check('#opening-saved');
+    }
+    const ca = await a.page.inputValue('#my-commit');
+    const cb = await b.page.inputValue('#my-commit');
+    for (const [p, theirs] of [[a, cb], [b, ca]]) {
+      await front(p);
+      await p.page.click('#their-commit');
+      await p.page.fill('#their-commit', theirs);
+      await p.page.click('#seal-next');
+      assert.match(await p.page.textContent('#compare-intro'), /exactly one of you chose "I start"/);
+    }
+    // A starts over and chooses "I start": confirmation is asked only while a run is open.
+    await front(a);
+    let asked = 0;
+    a.page.on('dialog', () => asked++);
+    await a.page.click('#reset');
+    assert.strictEqual(asked, 1, 'Start over mid-check asks for confirmation');
+    await setup(a, { deal: 'E2E-GUIDE', role: 'initiator', domain: 'example.com' });
+    await front(a);
+    await a.page.click('#their-commit');
+    await a.page.fill('#their-commit', cb);
+    await a.page.click('#seal-next');
+    await a.page.click('#compare-start');
+    // During the check only the blocks show: no start button, retry box or run count.
+    assert.strictEqual(await a.page.isVisible('#compare-start'), false);
+    assert.strictEqual(await a.page.isVisible('#retry-row'), false);
+    assert.match(await a.page.textContent('#limit-status'), /Check in progress/);
+    // B's page is still waiting from before; it gets the first block, which B pastes as is,
+    // with a chat-app name in front.
+    const block1 = await a.page.inputValue('#out-block');
+    await front(b);
+    await b.page.click('#in-block');
+    await b.page.fill('#in-block', 'Alex: ' + block1);
+    await b.page.click('#in-submit');
+    await b.page.waitForFunction(() => document.querySelector('#out-label').textContent.includes('step 2'));
+    // Pasting the old block 1 again: a plain message naming the step to paste.
+    await b.page.fill('#in-block', block1);
+    await b.page.click('#in-submit');
+    assert.match(await b.page.textContent('#compare-error'), /older block/);
+    // Finish: the result is scrolled into view and says how to retry.
+    const pass = async (from, to) => {
+      const blk = await from.page.inputValue('#out-block');
+      await front(to);
+      await to.page.click('#in-block');
+      await to.page.fill('#in-block', blk);
+      await to.page.click('#in-submit');
+    };
+    await pass(b, a);
+    await a.page.waitForFunction(() => document.querySelector('#out-label').textContent.includes('step 3'));
+    await pass(a, b);
+    await b.page.waitForSelector('#sec-result:not([hidden])');
+    await pass(b, a);
+    await a.page.waitForSelector('#sec-result:not([hidden])');
+    for (const p of [a, b]) {
+      assert.strictEqual(await p.page.textContent('#result-value'), 'Different');
+      assert.match(await p.page.textContent('#result-retry'), /You get one retry/);
+      assert.match(await p.page.textContent('#result-explain'), /If both codes and both results match, the result is genuine/);
+      const inView = await p.page.evaluate(() => {
+        const r = document.getElementById('result-value').getBoundingClientRect();
+        return r.top >= 0 && r.bottom <= window.innerHeight;
+      });
+      assert.ok(inView, 'the result is scrolled into view');
+    }
+    assert.deepStrictEqual(glog.errors, []);
+    assert.strictEqual(glog.requests.length, 0);
+    await a.context.close();
+    await b.context.close();
   });
 
   await T('"Start over" leaves no entry anywhere in the page or its storage', async () => {
     const { a } = parties;
     await front(a);
-    await a.page.click('#reset');
+    if (await a.page.isVisible('#reset')) await a.page.click('#reset');
     // Also in list mode: make choices, check them, then start over.
     await a.page.fill('#deal-ref', 'E2E-FIELDS');
     await a.page.check('input[name=role][value=initiator]');
