@@ -43,7 +43,7 @@ test('a chat message carries the block and, on steps 1 and 2, the sender\'s fing
   const c = await core.createCommitment(ref, D);
   const block = await A.start();
   const msg = core.formatChatMessage({ block, commitmentLine: c.line });
-  assert.match(msg.split('\n')[0], /^DealCleared check\. Open dealcleared\.com\/match/);
+  assert.strictEqual(msg.split('\n')[0], 'DealCleared check. Open dealcleared.com/match, choose "I\'ve received a check" and paste this whole message.');
   // A chat app may wrap lines and put a name in front: still read.
   const wrapped = 'Alex, 10:02: ' + msg.replace(/(.{40})/g, '$1\n');
   const p = await core.parseChatMessage(wrapped);
@@ -176,22 +176,127 @@ test('a real step 2 message (the longest) fits a QR code and decodes byte for by
   B._destroy();
 });
 
-test('the page offers every sharing route and none of them is a network call', () => {
+test('the page offers every sharing and receiving route and none of them is a network call', () => {
   const ui = fs.readFileSync(path.join(ROOT, 'src/ui.js'), 'utf8');
   const page = fs.readFileSync(path.join(ROOT, 'src/page.html'), 'utf8');
-  for (const id of ['out-copy', 'out-share', 'out-email', 'out-link', 'out-qr', 'out-file', 'in-clipboard', 'in-file', 'in-scan', 'drop']) {
+  for (const id of ['out-copy', 'out-share', 'out-email', 'out-link', 'out-qr', 'out-file', 'in-msg', 'in-clipboard', 'in-file', 'in-photo', 'in-scan', 'drop']) {
     assert.ok(page.includes(`id="${id}"`), id);
   }
-  // Share is the system share sheet and is hidden where unsupported; scanning only with an on-device detector.
+  // The two choices, in the owner's words, and no box for a deal reference.
+  assert.match(page, />Start a check<span>/);
+  assert.match(page, />I've received a check<span>/);
+  assert.ok(!/id="deal/i.test(page));
+  // Share is the system share sheet and is shown only where the browser has one.
   assert.match(ui, /show\(\$\('out-share'\), typeof win\.navigator\.share === 'function'\)/);
-  assert.match(ui, /show\(\$\('in-scan-label'\), typeof Detector === 'function'\)/);
   // Email is a mailto: address; the only URLs the page hands to the browser are blob: and mailto:.
   assert.match(ui, /'mailto:\?subject=' \+ encodeURIComponent\('DealCleared check: your turn'\)/);
-  // A link carries the message after "#" only, and the page takes it out of the address bar at once.
+  // A link carries the message after "#" only, and the page takes it out of the address bar and
+  // out of the history entry before it does anything else with it.
   assert.match(ui, /const LINK_BASE = 'https:\/\/dealcleared\.com\/match#m=';/);
-  assert.match(ui, /win\.history\.replaceState\(null, '', win\.location\.pathname \+ win\.location\.search\)/);
-  // The camera is never opened by the page: a photo is picked with the system picker.
-  assert.ok(!/getUserMedia/.test(ui));
+  assert.match(ui, /win\.history\.replaceState\(null, '', win\.location\.pathname \+ win\.location\.search\);\n\s*return h\.slice/);
+  assert.match(ui, /win\.addEventListener\('hashchange', fromAddressBar\)/);
+  // The QR code holds that same link.
+  assert.match(ui, /qrPath\(encodeQr\(shareLink\(\), \{ ecl: 'L' \}\)\)/);
+  // The camera: video only, never sound; read on the device by the vendored reader; stopped when done.
+  assert.match(ui, /getUserMedia\(\{ video: \{ facingMode: \{ ideal: 'environment' \} \}, audio: false \}\)/);
+  assert.strictEqual((ui.match(/getUserMedia\(/g) || []).length, 1);
+  assert.match(ui, /require\('\.\.\/vendor\/jsqr-1\.4\.0\/jsQR\.js'\)/);
+  assert.match(ui, /for \(const t of scan\.stream\.getTracks\(\)\) t\.stop\(\);/);
+  assert.ok(!/MediaRecorder|captureStream|toDataURL|toBlob/.test(ui), 'no picture is ever recorded or exported');
+  // Everything brought in goes through one function, and nothing untrusted is ever written as markup.
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|\beval\(|new Function/.test(ui));
+  assert.strictEqual((ui.match(/core\.parseIncoming\(/g) || []).length, 2, 'the one way in, and the camera asking whether a code is ours');
+  assert.ok(!/parseChatMessage\((?!text\))/.test(ui), 'the page reads messages only through parseIncoming or a decoded link');
+});
+
+test('a share link carries exactly the message, packed small, and is read strictly', async () => {
+  const t = await themis();
+  const fp = await core.schemaFingerprint(core.parseSchema(core.DEFAULT_SCHEMA));
+  for (const ref of [core.generateDealRef(), 'DEAL-001', 'A', 'X'.repeat(64)]) {
+    const A = new core.Session({ role: 'initiator', dealRef: ref, canonicalSecret: D, createComparator: t.createComparator });
+    const B = new core.Session({ role: 'responder', dealRef: ref, canonicalSecret: D, createComparator: t.createComparator });
+    const c = await core.createCommitment(ref, D);
+    const b1 = await A.start();
+    const r2 = await B.receive(b1);
+    const r3 = await A.receive(/** @type {string} */ (r2.outgoing));
+    const r4 = await B.receive(/** @type {string} */ (r3.outgoing));
+    const msgs = [
+      core.formatChatMessage({ block: b1, commitmentLine: c.line }),
+      core.formatChatMessage({ block: /** @type {string} */ (r2.outgoing), commitmentLine: c.line, listFingerprint: fp }),
+      core.formatChatMessage({ block: /** @type {string} */ (r3.outgoing) }),
+      core.formatChatMessage({ block: /** @type {string} */ (r4.outgoing) }),
+    ];
+    for (const m of msgs) {
+      const f = core.messageToFragment(m);
+      assert.match(f, /^[A-Za-z0-9_-]+$/);
+      assert.ok(f.length <= core.FRAGMENT_MAX_CHARS, `${f.length}`);
+      assert.ok(!f.includes('example') && !Buffer.from(f, 'base64url').toString('latin1').includes('example'), 'never the entry');
+      // The link reads back as exactly the message (minus its sentence for people), by the same parser.
+      assert.strictEqual(await core.messageFromFragment(f), m.split('\n').slice(1).join('\n'));
+      const link = 'https://dealcleared.com/match#m=' + f;
+      assert.deepStrictEqual(await core.parseIncoming(link), await core.parseChatMessage(m));
+      assert.deepStrictEqual(await core.parseIncoming('Here it is:\n' + link + '\n'), await core.parseChatMessage(m));
+      // Any cut, any extra byte, any flipped bit: refused, or (a bit in the payload) still only a well-formed message.
+      const bytes = core.fromBase64Url(f);
+      await assert.rejects(core.messageFromFragment(core.toBase64Url(bytes.subarray(0, bytes.length - 1))), (e) => e.code === 'bad-link');
+      await assert.rejects(core.messageFromFragment(core.toBase64Url(Uint8Array.from([...bytes, 0]))), (e) => e.code === 'bad-link');
+      for (const i of [0, 1]) {
+        const x = Uint8Array.from(bytes);
+        x[i] ^= 0x80;
+        await assert.rejects(core.messageFromFragment(core.toBase64Url(x)), (e) => e.code === 'bad-link');
+      }
+    }
+    // A generated reference packs into four bytes: the invite link stays short.
+    if (/^[A-Z]+-[A-Z]+-[A-Z]+-\d\d$/.test(ref)) {
+      assert.strictEqual(core.messageToFragment(msgs[0]).length, 318);
+      assert.strictEqual(core.messageToFragment(msgs[3]).length, 147);
+      assert.ok(encodeQr('https://dealcleared.com/match#m=' + core.messageToFragment(msgs[1])).version <= 17, 'the longest link fits a modest QR code');
+    }
+    A._destroy();
+    B._destroy();
+  }
+  assert.throws(() => core.messageToFragment('hello'), (e) => e.code === 'malformed');
+});
+
+test('anything brought in is treated as hostile: capped, strict, and refused in plain words', async () => {
+  const plain = /^[A-Z][^<>{}|]*\.$/; // a plain sentence: no markup, no block internals
+  const refuse = async (/** @type {unknown} */ input, /** @type {string} */ code) => {
+    await assert.rejects(core.parseIncoming(input), (e) => e instanceof core.MatchError && e.code === code && plain.test(e.message), `${String(input).slice(0, 40)} -> ${code}`);
+  };
+  await refuse(undefined, 'empty');
+  await refuse({ toString: () => 'x' }, 'empty');
+  await refuse('', 'empty');
+  await refuse('   \n ', 'empty');
+  await refuse('x'.repeat(core.INCOMING_MAX_CHARS + 1), 'too-long');
+  await refuse('<img src=x onerror=alert(1)>', 'not-dealcleared');
+  await refuse('https://dealcleared.com/match', 'not-dealcleared');
+  await refuse('https://dealcleared.com/match#m=', 'bad-link');
+  await refuse('https://dealcleared.com/match#m=<script>', 'bad-link');
+  await refuse('#m=' + 'A'.repeat(core.FRAGMENT_MAX_CHARS + 1), 'bad-link');
+  await refuse('#m=A', 'bad-link');
+  await refuse('#m=AQ', 'bad-link');
+  await refuse('#m=' + core.toBase64Url(new Uint8Array(238)), 'bad-link'); // format 0
+  await refuse('#m=' + core.toBase64Url(Uint8Array.from([1, 0x05, ...new Uint8Array(300)])), 'bad-link'); // step 5
+  await refuse('#m=' + core.toBase64Url(Uint8Array.from([1, 0x81, ...new Uint8Array(204)])), 'bad-link'); // unknown flag
+  await refuse('#m=' + core.toBase64Url(Uint8Array.from([1, 0x01, ...new Uint8Array(8), 0, 0, 0, 100, ...new Uint8Array(192)])), 'bad-link'); // digits 100
+  await refuse('#m=' + core.toBase64Url(Uint8Array.from([1, 0x41, ...new Uint8Array(8), 3, 0x3c, 0x62, 0x3e, ...new Uint8Array(192)])), 'bad-link'); // ref "<b>"
+  // A well-formed step 1 link without its sealed fingerprint is a message, and the parser refuses it as incomplete.
+  await refuse('#m=' + core.toBase64Url(Uint8Array.from([1, 0x01, ...new Uint8Array(8), 0, 0, 0, 0, ...new Uint8Array(192)])), 'no-commitment');
+  // Random bytes of every plausible length: always a MatchError in plain words, never anything else.
+  let seen = 0;
+  for (let i = 0; i < 300; i++) {
+    const junk = new Uint8Array(require('crypto').randomBytes(1 + ((i * 7) % 480)));
+    if (i % 3 === 0) junk[0] = 1;
+    if (i % 6 === 0) junk[1] = [0x11, 0x12, 0x03, 0x04, 0x31, 0x51][(i / 6) % 6];
+    try {
+      const m = await core.parseIncoming('#m=' + core.toBase64Url(junk));
+      assert.ok(m.step >= 1 && m.step <= 4); // possible only for a well-formed message
+    } catch (e) {
+      assert.ok(e instanceof core.MatchError && plain.test(e.message), String(e));
+      seen++;
+    }
+  }
+  assert.ok(seen >= 290);
 });
 
 test('the page shows the person a new check as a new check', () => {

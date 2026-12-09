@@ -1,7 +1,8 @@
 # Core API
 
 The core is three CommonJS files with no dependencies, no DOM and no network code. They run
-unchanged in Node 20 or later and in browsers:
+unchanged in Node 20 or later and in browsers (`src/qr.js`, the QR drawing code, is a fourth file of
+the same kind):
 
 ```js
 const core = require('./src/core.js');                  // logic and the Session
@@ -56,13 +57,15 @@ In real use the two sessions are on two machines, and the blocks travel through 
 | `STEP_SENDER` | Which role sends each step. |
 | `COUNT_STEP` | `{initiator: 2, responder: 3}`: the incoming step at which a run is counted (see `Session.receive`). |
 | `DEFAULT_SCHEMA` | The built-in example list for "fields" mode (invented values). |
+| `INCOMING_MAX_CHARS` | `8192`: the longest text `parseIncoming` will look at (a whole message is under 1,000 characters). |
+| `FRAGMENT_MAX_CHARS` | `700`: the longest share-link fragment `messageFromFragment` will read. |
 
 ### Errors
 
 - `MatchError` (`name`, `code`, `message`). Thrown for every expected problem. `code` is a short
   string, for example `wrong-deal`, `order`, `own-message`, `wrong-run`, `checksum`, `malformed`,
   `both-started`, `limit`, `retry-consent`, `protocol` (the run is over), `bad-commitment`,
-  `bad-opening`, `bad-schema`.
+  `bad-opening`, `bad-schema`, `too-long`, `bad-link`, `not-dealcleared`, `no-commitment`, `several`.
 
 ### Bytes and hashing
 
@@ -117,6 +120,20 @@ In real use the two sessions are on two machines, and the blocks travel through 
   Finds the block anywhere in the pasted text (whitespace and chat-app names are ignored), requires
   a fingerprint for the same deal on steps 1 and 2, and throws `MatchError` in plain words otherwise.
 
+### Share links and incoming text
+
+- `messageToFragment(text)`: the part of a share link after `#m=` for one chat message. The message
+  packed as bytes (format, step and flags, run id, reference, the step's payload, and on steps 1 and
+  2 the sealed fingerprint), as unpadded base64url. It never holds an entry. The longest is about
+  620 characters; an invite with a generated reference is 318.
+- `messageFromFragment(fragment)`: `Promise<string>`, the message text again (without its sentence
+  for people). Strict: the size cap, canonical base64url, the exact length the flags imply, nothing
+  left over; anything else throws `MatchError('bad-link')`. The text still has to pass
+  `parseChatMessage`, so a link can do nothing a paste cannot.
+- `parseIncoming(input)`: the one function the page uses to read anything pasted, dropped, opened,
+  scanned or linked. Refuses non-strings and anything over `INCOMING_MAX_CHARS`; reads a share link
+  if the text holds one (and no block); otherwise behaves as `parseChatMessage`.
+
 ### Run limit
 
 - `new RunLedger(storage?)`: `storage` is any `localStorage`-like object (`getItem`, `setItem`,
@@ -148,14 +165,15 @@ In real use the two sessions are on two machines, and the blocks travel through 
 
 - `encodeQr(text, {ecl})`: `{version, size, modules}`, a QR code (byte mode, level `L` or `M`,
   versions 1 to 40, best of eight masks). Written for this project; the tests decode it with an
-  independent decoder.
+  independent decoder. The page draws the share link of each message with it (versions 8 to 16).
 - `qrPath(qr)`: `{viewBox, d}`, an SVG path of the code with a four-module quiet zone.
 
 ## `src/transport.js`
 
 - The `Transport` interface: `id`, `label`, `send(block, info)`, `receive(info)`,
   `reportError(message, info)`, `close()`.
-- `ManualTransport`: the page's copy-and-paste transport.
+- `ManualTransport`: a copy-and-paste transport (the reference implementation; the page itself
+  drives a `Session` directly, one chat message at a time).
 - `assertTransport(t)`: throws `TypeError` unless `t` implements the interface.
 - `runOverTransport(session, transport, {beforeFirstIncoming, countRun, onProgress})`: drives one
   run until it ends; returns `'same'` or `'different'`. `beforeFirstIncoming` runs when the first

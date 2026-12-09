@@ -835,7 +835,7 @@ function formatChatMessage({ block, commitmentLine = null, listFingerprint = nul
   if (!step) throw new MatchError('malformed', 'Internal error: not a block.');
   const n = Number(step[1]);
   const lead = {
-    1: 'DealCleared check. Open dealcleared.com/match, choose "I have received a check" and paste this whole message.',
+    1: 'DealCleared check. Open dealcleared.com/match, choose "I\'ve received a check" and paste this whole message.',
     2: 'DealCleared check, my reply. Paste this whole message into your open check.',
     3: 'DealCleared check, step 3. Paste this whole message into your open check.',
     4: 'DealCleared check, last step. Paste this whole message into your open check to see the result.',
@@ -887,6 +887,134 @@ async function parseChatMessage(text) {
     throw new MatchError('no-commitment', 'Part of the message is missing. Copy their whole message, from the first line to the last, and paste it again.');
   }
   return { step: msg.step, dealRef: msg.dealRef, runId: msg.runId, block, commitment, listFingerprint: km ? km[1] : null };
+}
+
+/* --------------------------------------------------- links and incoming text */
+
+/** The longest text the page will even look at: a whole message is under 1,000 characters. */
+const INCOMING_MAX_CHARS = 8192;
+/** The longest "#m=" fragment the page will read (the longest real one is about 620 characters). */
+const FRAGMENT_MAX_CHARS = 700;
+const FRAGMENT_FORMAT = 1;
+const FRAG_HAS_COMMITMENT = 0x10;
+const FRAG_HAS_LIST = 0x20;
+const FRAG_LITERAL_REF = 0x40;
+
+/**
+ * A chat message as the part of a share link after "#m=". The same content as the message, packed
+ * as bytes to keep links and QR codes small, then unpadded base64url:
+ *
+ *   1 byte   format (1)
+ *   1 byte   step (1 to 4), plus flags: 0x10 sealed fingerprint follows, 0x20 list marker follows,
+ *            0x40 the reference is spelled out rather than given as word numbers
+ *   8 bytes  run id
+ *   ref      three word numbers and the two digits (4 bytes), or a length byte and ASCII
+ *   payload  the step's Secure Comparator bytes (fixed length per step)
+ *   32 bytes sealed fingerprint (steps 1 and 2)
+ *   8 bytes  list fingerprint (only when the check compares list choices)
+ *
+ * It holds a step of the comparison and, on steps 1 and 2, a sealed fingerprint. Never an entry.
+ * @param {string} text a chat message from formatChatMessage
+ * @returns {string}
+ */
+function messageToFragment(text) {
+  const bad = () => new MatchError('malformed', 'Internal error: not a message.');
+  const lines = String(text).split('\n').map((l) => l.trim());
+  const block = /^DEALCLEARED\|v1\|([A-Z0-9_-]{1,64})\|run=([0-9a-f]{16})\|step=([1-4])\/4\|([A-Za-z0-9_-]+)\|chk=[0-9a-f]{8}$/.exec(lines[lines.length - 1] || '');
+  if (!block) throw bad();
+  const [, dealRef, runId, stepText, payloadB64] = block;
+  const step = Number(stepText);
+  const payload = fromBase64Url(payloadB64);
+  if (payload.length !== STEP_PAYLOAD_BYTES[step]) throw bad();
+  /** @type {Uint8Array|null} */
+  let commitment = null;
+  /** @type {Uint8Array|null} */
+  let list = null;
+  for (const l of lines.slice(0, -1)) {
+    const c = /^DEALCLEARED-COMMIT-V1\|([A-Z0-9_-]{1,64})\|([0-9a-f]{64})$/.exec(l);
+    if (c && c[1] === dealRef) commitment = fromHex(c[2]);
+    const k = /^DEALCLEARED-KIND\|LIST\|([0-9a-f]{16})$/.exec(l);
+    if (k) list = fromHex(k[1]);
+  }
+  const words = /^([A-Z]+)-([A-Z]+)-([A-Z]+)-(\d\d)$/.exec(dealRef);
+  const idx = words ? [1, 2, 3].map((i) => REF_WORDS.indexOf(words[i].toLowerCase())) : [];
+  const coded = idx.length === 3 && idx.every((i) => i >= 0);
+  const ref = coded ? Uint8Array.from(idx.concat(Number(/** @type {RegExpExecArray} */ (words)[4]))) : concatBytes([Uint8Array.of(dealRef.length), utf8(dealRef)]);
+  const flags = step | (commitment ? FRAG_HAS_COMMITMENT : 0) | (list ? FRAG_HAS_LIST : 0) | (coded ? 0 : FRAG_LITERAL_REF);
+  return toBase64Url(
+    concatBytes([Uint8Array.of(FRAGMENT_FORMAT, flags), fromHex(runId), ref, payload, commitment || new Uint8Array(0), list || new Uint8Array(0)])
+  );
+}
+
+/**
+ * The reverse of messageToFragment, strict: the size cap, canonical base64url, the exact length the
+ * flags imply, and nothing left over. The result is ordinary message text, which then goes through
+ * parseChatMessage like any pasted message, so a link can do nothing a paste cannot.
+ * @param {unknown} fragment the text after "#m="
+ * @returns {Promise<string>} message text
+ */
+async function messageFromFragment(fragment) {
+  const bad = () => new MatchError('bad-link', 'That link is not complete. Ask them to send the message again.');
+  const f = String(fragment == null ? '' : fragment);
+  if (!f || f.length > FRAGMENT_MAX_CHARS || !/^[A-Za-z0-9_-]+$/.test(f)) throw bad();
+  /** @type {Uint8Array} */
+  let b;
+  try {
+    b = fromBase64Url(f);
+  } catch (e) {
+    throw bad();
+  }
+  if (b.length < 10 || b[0] !== FRAGMENT_FORMAT) throw bad();
+  const flags = b[1];
+  const step = flags & 0x0f;
+  if (step < 1 || step > TOTAL_STEPS || flags & ~(0x0f | FRAG_HAS_COMMITMENT | FRAG_HAS_LIST | FRAG_LITERAL_REF)) throw bad();
+  let at = 2;
+  /** @param {number} n */
+  const take = (n) => {
+    if (at + n > b.length) throw bad();
+    at += n;
+    return b.subarray(at - n, at);
+  };
+  const runId = toHex(take(RUN_ID_BYTES));
+  let dealRef;
+  if (flags & FRAG_LITERAL_REF) {
+    const raw = take(take(1)[0]);
+    dealRef = '';
+    for (const c of raw) dealRef += String.fromCharCode(c);
+  } else {
+    const r = take(4);
+    if (r[3] > 99) throw bad();
+    dealRef = `${REF_WORDS[r[0]]}-${REF_WORDS[r[1]]}-${REF_WORDS[r[2]]}-${String(r[3]).padStart(2, '0')}`.toUpperCase();
+  }
+  const d = normaliseDealRef(dealRef);
+  if (!d.ok || d.value !== dealRef) throw bad();
+  const payload = take(STEP_PAYLOAD_BYTES[step]);
+  const lines = [];
+  const commitment = flags & FRAG_HAS_COMMITMENT ? toHex(take(32)) : null;
+  if (flags & FRAG_HAS_LIST) lines.push(`${KIND_PREFIX}|LIST|${toHex(take(8))}`);
+  if (commitment) lines.push(formatCommitment(dealRef, commitment));
+  if (at !== b.length) throw bad();
+  lines.push(await encodeMessage({ dealRef, runId, step, payload }));
+  return lines.join('\n');
+}
+
+/**
+ * Read anything a person pasted, dropped, scanned or opened: a chat message, or a share link that
+ * carries one after "#m=". Everything is treated as hostile: capped in size, parsed strictly, and
+ * never interpreted as anything but a message.
+ * @param {unknown} input
+ * @returns {ReturnType<typeof parseChatMessage>}
+ */
+async function parseIncoming(input) {
+  if (typeof input !== 'string') throw new MatchError('empty', 'Paste the message they sent you.');
+  if (input.length > INCOMING_MAX_CHARS) {
+    throw new MatchError('too-long', 'That is too long to be a check message. Paste only the message they sent.');
+  }
+  if (!input.includes(PROTOCOL + '|v')) {
+    const link = /#m=([A-Za-z0-9_-]*)/.exec(input);
+    if (link) return parseChatMessage(await messageFromFragment(link[1]));
+  }
+  return parseChatMessage(input);
 }
 
 /* ------------------------------------------------------------ run limit */
@@ -1229,6 +1357,11 @@ module.exports = {
   displayDealRef,
   formatChatMessage,
   parseChatMessage,
+  INCOMING_MAX_CHARS,
+  FRAGMENT_MAX_CHARS,
+  messageToFragment,
+  messageFromFragment,
+  parseIncoming,
   normaliseDomain,
   punycodeDecodeLabel,
   displayDomain,
