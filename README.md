@@ -1,9 +1,9 @@
-# blindmatch
+# DealCleared Match
 
 **Find out whether you and another party hold the same secret, without either of you revealing it.**
 
 Two people each have a secret, for example the website of the buyer they are each talking to. They
-want to know one thing only: *is it the same buyer?* blindmatch answers **Same** or **Different**,
+want to know one thing only: *is it the same buyer?* DealCleared Match answers **Same** or **Different**,
 and nothing else. There is no server and no third party. It is a single web page that runs on your
 own computer, works offline, and you pass short blocks of text to each other over any chat app or
 email.
@@ -20,7 +20,7 @@ Release file: `index.html`, SHA-256:
 
 ## What it does
 
-1. You both agree a **deal reference** in the chat, for example `SFT-001`.
+1. You both agree a **deal reference** in the chat, for example `DEAL-001`.
 2. You each type your secret into your own copy of the page. It never leaves your computer.
 3. You each post a **sealed fingerprint** in the chat. It does not reveal your entry, but it lets you
    prove later what you entered.
@@ -30,7 +30,7 @@ Release file: `index.html`, SHA-256:
    codes to each other. If they match, nobody changed or redirected the blocks on the way.
 
 The comparison is done by **Themis Secure Comparator**, an established, open-source cryptographic
-tool from Cossack Labs (Apache-2.0). blindmatch does not invent any cryptography of its own. It
+tool from Cossack Labs (Apache-2.0). DealCleared Match does not invent any cryptography of its own. It
 adds the page, the checks on what you type, the sealed fingerprints and the message labelling.
 
 ## What it reveals
@@ -49,10 +49,10 @@ adds the page, the checks on what you type, the sealed fingerprints and the mess
 ## What it cannot prevent
 
 Please read this section. These limits apply to *any* yes/no check of this kind, not only to
-blindmatch.
+DealCleared Match.
 
 - **The other side could enter a guess instead of their real buyer.** For example, they could type
-  a buyer they suspect you have, to test whether you do. blindmatch cannot know what someone
+  a buyer they suspect you have, to test whether you do. DealCleared Match cannot know what someone
   *should* have typed. What it does:
   - **Every check needs you, live.** Nobody can test guesses on their own or offline. Each guess
     needs a full check with you taking part, and you can see each one happen.
@@ -69,7 +69,7 @@ blindmatch.
   live. If someone asks for repeated checks, you can simply say no.
 - **The other side sees the result a moment before you do**, if they did not start the check. They
   could stop before sending the last block. Agree in the chat that you will both share what you see.
-- **You need to know who you are talking to.** blindmatch trusts the chat to connect you to the
+- **You need to know who you are talking to.** DealCleared Match trusts the chat to connect you to the
   right person.
 - **Someone who can change messages in your chat** could spoil a check. They could make it fail,
   make one side see Different, or even make both of you see Different when your entries are the
@@ -91,7 +91,7 @@ blindmatch.
 
 ## Before you start: agree these in the chat
 
-- the **deal reference** (letters, digits, `-` and `_`, no spaces, for example `SFT-001`);
+- the **deal reference** (letters, digits, `-` and `_`, no spaces, for example `DEAL-001`);
 - **who starts** (sends the first block);
 - **what you are comparing**: a website domain, or choices from a list. If a list, check that you
   both see the same *list fingerprint* on the page.
@@ -204,8 +204,8 @@ You do not need to take our word for any of this.
 - **as a downloaded file**, opened straight from your disk (`file://`). It is written for current
   versions of Chrome, Edge, Firefox and Safari (16 or later). The automated browser test runs in
   Chromium. In a private window the page cannot remember earlier checks;
-- **as a static web page**, for example GitHub Pages serving this repository's `main` branch from
-  the root folder. It needs no server-side code and no special headers.
+- **as a hosted page** at https://dealcleared.com/match, which serves the identical file. Check it
+  the same way: download it and compare its SHA-256 with the one above.
 
 ## Technical summary (for reviewers)
 
