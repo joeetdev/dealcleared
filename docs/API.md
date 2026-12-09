@@ -1,0 +1,139 @@
+# Core API
+
+The core is three CommonJS files with no dependencies, no DOM and no network code. They run
+unchanged in Node 20 or later and in browsers:
+
+```js
+const core = require('./src/core.js');                  // logic and the Session
+const { loadThemis } = require('./src/themis.js');      // the comparator (needs the vendored Themis)
+const { runOverTransport } = require('./src/transport.js');
+```
+
+`src/themis.js` requires `../vendor/wasm-themis-0.15.0/`, so keep that folder next to `src/` (as the
+repository and `packages/mcp-local/core/` do). Types are given as JSDoc in the source and checked
+with `tsc`.
+
+A test (`test/api.test.js`) checks that every export listed here exists, that nothing exported is
+missing from this page, and that the example below runs in a fresh Node process.
+
+## Example: a complete check in Node
+
+```js
+const fs = require('fs');
+const core = require('./src/core.js');
+const { loadThemis } = require('./src/themis.js');
+
+(async () => {
+  const themis = await loadThemis(new Uint8Array(fs.readFileSync('vendor/wasm-themis-0.15.0/libthemis.wasm')));
+  const deal = core.normaliseDealRef('deal-001').value;                      // "DEAL-001"
+  const mine = core.domainSecret(core.normaliseDomain('https://www.Example.com/').value);
+  const theirs = core.domainSecret(core.normaliseDomain('example.com').value);
+  const A = new core.Session({ role: 'initiator', dealRef: deal, canonicalSecret: mine, createComparator: themis.createComparator });
+  const B = new core.Session({ role: 'responder', dealRef: deal, canonicalSecret: theirs, createComparator: themis.createComparator });
+  const b2 = await B.receive(await A.start());        // block 1 -> block 2
+  const b3 = await A.receive(b2.outgoing);            // block 2 -> block 3
+  const b4 = await B.receive(b3.outgoing);            // block 3 -> block 4, B has its result
+  const end = await A.receive(b4.outgoing);           // A has its result
+  console.log(end.result, b4.result, await A.checkCode() === await B.checkCode()); // same same true
+})();
+```
+
+In real use the two sessions are on two machines, and the blocks travel through a transport.
+
+## `src/core.js`
+
+### Constants
+
+| Export | Value |
+|---|---|
+| `TOOL_VERSION` | Version of the page and core, e.g. `"1.1.0"`. Equals `package.json` `version`. |
+| `PROTOCOL`, `PROTOCOL_VERSION` | `"DEALCLEARED"`, `"v1"`: the first two fields of every block. |
+| `NONCE_BYTES` | `32`: size of a fingerprint nonce. |
+| `TOTAL_STEPS` | `4`: blocks per run. |
+| `MAX_RUNS_PER_DEAL` | `2`: one run plus one agreed retry. |
+| `LEDGER_KEY` | Storage key of the run counter. |
+| `STEP_PAYLOAD_BYTES` | Exact Themis payload size per step: `{1: 192, 2: 352, 3: 256, 4: 96}`. |
+| `STEP_SENDER` | Which role sends each step. |
+| `DEFAULT_SCHEMA` | The built-in example list for "fields" mode (invented values). |
+
+### Errors
+
+- `MatchError` (`name`, `code`, `message`). Thrown for every expected problem. `code` is a short
+  string, for example `wrong-deal`, `order`, `own-message`, `wrong-run`, `checksum`, `malformed`,
+  `both-started`, `limit`, `retry-consent`, `protocol` (the run is over), `bad-commitment`,
+  `bad-opening`, `bad-schema`.
+
+### Bytes and hashing
+
+- `toHex(bytes)`, `fromHex(hex)`: lowercase hexadecimal.
+- `toBase64Url(bytes)`, `fromBase64Url(text)`: unpadded base64url; non-canonical input is refused.
+- `sha256(bytes)`: `Promise<Uint8Array>`, via Web Crypto.
+- `lengthPrefixed(fields)`: concatenates `LP(x)` for each string or byte array (4-byte big-endian
+  length, then the bytes).
+
+### Entries
+
+- `normaliseDealRef(input)`: `{ok: true, value}` (trimmed, upper-case) or `{ok: false, error}`.
+- `normaliseDomain(input)`: `{ok: true, value, unicode, dropped, international}` or
+  `{ok: false, error}`. `value` is the ASCII form that is compared; `unicode` is for display;
+  `dropped` is the path or query that was ignored; `international` is true for any `xn--` label.
+- `punycodeDecodeLabel(label)`: RFC 3492 decoding of one label without `xn--`, or `null`.
+- `displayDomain(d)`: `"bücher.example (xn--bcher-kva.example)"`, or just the ASCII form.
+- `domainSecret(domain)`: `"domain:" + domain`.
+- `describeSecret(canonical)`: human-readable form of a canonical secret.
+- `parseSchema(objectOrJson)`: validated, frozen schema, or throws `MatchError('bad-schema')`.
+- `schemaFingerprint(schema)`: `Promise<string>`, 16 hex characters both sides compare.
+- `normaliseFields(schema, values)`: `Promise<{ok: true, value, readback, fingerprint} | {ok: false, error}>`.
+- `comparedSecretBytes(dealRef, canonical)`: the exact bytes given to Secure Comparator.
+
+### Sealed fingerprints
+
+- `createCommitment(dealRef, canonical)`: `Promise<{dealRef, canonicalSecret, nonceHex, commitment, line}>`.
+  `line` is what is posted: `DEALCLEARED-COMMIT-V1|<deal>|<64 hex>`.
+- `computeCommitment(dealRef, canonical, nonce)`: the hash itself.
+- `formatCommitment(dealRef, hex)`, `parseCommitment(text)`.
+- `formatOpening(commitment)`, `parseOpening(text)`: the private opening text.
+- `verifyOpening(line, openingText)`: `Promise<{valid, reason, dealRef?, secret?}>`.
+
+### Blocks
+
+- `encodeMessage({dealRef, runId, step, payload})`: `Promise<string>`, one block.
+- `decodeMessage(text)`: `Promise<{dealRef, runId, step, payload}>`; whitespace is ignored; throws
+  `MatchError` for anything malformed, damaged or wrongly sized.
+
+### Run limit
+
+- `new RunLedger(storage?)`: `storage` is any `localStorage`-like object (`getItem`, `setItem`,
+  `removeItem`); default `globalThis.localStorage`; `null` means none. Methods: `available`,
+  `runs(deal)`, `status(deal)`, `assertAllowed(deal, {retryAgreed})`, `begin(deal, {retryAgreed, now})`.
+  Only deal references, counts and times are stored.
+
+### Session
+
+`new Session({role, dealRef, canonicalSecret, createComparator})`, where `role` is `'initiator'` or
+`'responder'` and `createComparator` returns a fresh Themis `SecureComparator`.
+
+| Member | Meaning |
+|---|---|
+| `start()` | Initiator only: `Promise<string>`, block 1. |
+| `check(text)` | Fully validates an incoming block against this run without touching the comparator. |
+| `receive(text)` | `Promise<{outgoing, result}>`: the reply block (or `null`) and, at the end, `'same'` or `'different'`. |
+| `checkCode()` | `Promise<string|null>`: `"XXXX-XXXX-XXXX"` once done. |
+| `role`, `dealRef`, `runId`, `state`, `expectStep`, `result`, `transcript` | Read-only state. `state` is `new`, `waiting`, `done` or `failed`. |
+| `_destroy()` | Wipes the comparator. Called automatically when a run ends; call it to abandon a run. |
+
+## `src/themis.js`
+
+- `loadThemis(wasmBytes)`: `Promise<{version, wasmSha256, createComparator}>`. Refuses bytes whose
+  SHA-256 is not the pinned one. Never fetches anything.
+- `THEMIS_VERSION`, `THEMIS_WASM_SHA256`.
+
+## `src/transport.js`
+
+- The `Transport` interface: `id`, `label`, `send(block, info)`, `receive(info)`,
+  `reportError(message, info)`, `close()`.
+- `ManualTransport`: the page's copy-and-paste transport.
+- `assertTransport(t)`: throws `TypeError` unless `t` implements the interface.
+- `runOverTransport(session, transport, {beforeFirstIncoming, onProgress})`: drives one run until
+  it ends; returns `'same'` or `'different'`. Rejected blocks are reported through
+  `transport.reportError` and the run waits for another; comparator failures end the run.

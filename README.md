@@ -221,7 +221,7 @@ You do not need to take our word for any of this.
    node test/run.js
    ```
 
-   It should end with `ALL 88 TESTS PASSED`. The runner checks that each test file ran the expected
+   It should end with `ALL 99 TESTS PASSED`. The runner checks that each test file ran the expected
    number of tests, not just that nothing crashed. The tests cover:
    - same entries give Same, different give Different, across spelling variants;
    - different deal references never match;
@@ -233,10 +233,15 @@ You do not need to take our word for any of this.
    - the run limit;
    - the two release files differ only in the theme layer, the neutral one never mentions the
      other theme's brand, and every colour pair meets WCAG AA;
+   - international names show both forms, and invalid punycode is refused;
+   - the local MCP server: two real server processes complete Same and Different matches, and the
+     run limit, openings and refusals work as in the page;
+   - `docs/API.md` matches the code, and its example runs;
    - no network use: our code contains no network calls, the pages' security policy blocks them,
      and the script from each release file is run (its core and Themis parts; the user interface
      needs a browser) with every network function replaced by a trap that records any call. There
-     must be none.
+     must be none. The MCP server is run the same way, as a real process with every Node networking
+     API trapped.
 
    With [Playwright](https://playwright.dev) installed, `node test/browser/e2e.js` also plays full
    checks through the real pages as two people, and checks the layout at phone and desktop sizes.

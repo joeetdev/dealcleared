@@ -15,9 +15,10 @@ const EXPECTED = {
   'protocol.test.js': 21,
   'run-limit.test.js': 10,
   'no-network.test.js': 8,
-  'build.test.js': 8,
+  'build.test.js': 9,
   'theme.test.js': 5,
   'mcp.test.js': 8,
+  'api.test.js': 2,
 };
 
 (async () => {
