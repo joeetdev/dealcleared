@@ -433,7 +433,11 @@ function start(doc, win) {
 
   $('reset').addEventListener('click', () => {
     if (state.transport) state.transport.close();
+    // Wipe the comparator (it holds the compared value in WebAssembly memory) and every trace of
+    // the entry in the page: the inputs, the read-back and any chosen list values.
+    if (state.session) state.session._destroy();
     state = freshState();
+    $('fields-selects').textContent = '';
     for (const id of ['sec-deal', 'sec-entry', 'sec-seal', 'sec-compare']) {
       lockSection(id, false);
       for (const el of $(id).querySelectorAll('input, select, textarea, button')) el.disabled = false;
@@ -445,6 +449,9 @@ function start(doc, win) {
       $(id).textContent = '';
     }
     for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
+    // Back to the defaults, so a fresh choice of who starts is made each time.
+    for (const el of doc.querySelectorAll('input[name="role"]')) /** @type {HTMLInputElement} */ (el).checked = false;
+    /** @type {HTMLInputElement} */ (doc.querySelector('input[name="mode"][value="domain"]')).checked = true;
     $('entry-seal').disabled = true;
     $('progress').textContent = '';
     for (const id of ['deal-error', 'entry-error', 'seal-error', 'compare-error']) setError(id, '');

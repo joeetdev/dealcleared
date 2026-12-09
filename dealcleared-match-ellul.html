@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/vEuvfJZVItAC7ZOKCRVFSJESfaMaKLK97SLoz0JiL8=' 'wasm-unsafe-eval'; style-src 'sha256-k363yUQzynwFID8vkacTTQi7uemLtisvNdNAOBg2QDQ='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-BJnZm4L3RQIuR9YbzfrAHh9FCybjGygd3+Q+yxE9CPA=' 'wasm-unsafe-eval'; style-src 'sha256-k363yUQzynwFID8vkacTTQi7uemLtisvNdNAOBg2QDQ='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="DealCleared Match: check whether you and another party hold the same secret, revealing only Same or Different. Runs offline in your browser.">
@@ -24856,7 +24856,11 @@ function start(doc, win) {
 
   $('reset').addEventListener('click', () => {
     if (state.transport) state.transport.close();
+    // Wipe the comparator (it holds the compared value in WebAssembly memory) and every trace of
+    // the entry in the page: the inputs, the read-back and any chosen list values.
+    if (state.session) state.session._destroy();
     state = freshState();
+    $('fields-selects').textContent = '';
     for (const id of ['sec-deal', 'sec-entry', 'sec-seal', 'sec-compare']) {
       lockSection(id, false);
       for (const el of $(id).querySelectorAll('input, select, textarea, button')) el.disabled = false;
@@ -24868,6 +24872,9 @@ function start(doc, win) {
       $(id).textContent = '';
     }
     for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
+    // Back to the defaults, so a fresh choice of who starts is made each time.
+    for (const el of doc.querySelectorAll('input[name="role"]')) /** @type {HTMLInputElement} */ (el).checked = false;
+    /** @type {HTMLInputElement} */ (doc.querySelector('input[name="mode"][value="domain"]')).checked = true;
     $('entry-seal').disabled = true;
     $('progress').textContent = '';
     for (const id of ['deal-error', 'entry-error', 'seal-error', 'compare-error']) setError(id, '');

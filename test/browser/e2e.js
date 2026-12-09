@@ -1,43 +1,74 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Optional end-to-end test in a real browser (Chromium via Playwright, if installed).
- * Not part of `npm test`, because it needs a browser. Run with: npm run test:browser
+ * End-to-end test in real browsers through Playwright. Not part of `npm test`, because it needs a
+ * browser. Run with: npm run test:browser
  *
- * Opens the released index.html twice from disk (file://), as two parties, plays a full
- * check through the user interface, and asserts:
- *   - the expected result (Same / Different) on both sides;
+ * For each browser engine, opens the released pages from disk (file://) as two parties, plays full
+ * checks through the user interface, and asserts:
+ *   - the expected result (Same / Different) and matching check codes on both sides;
  *   - zero network requests other than loading the page itself;
  *   - zero Content-Security-Policy violations and zero page errors;
- *   - the run limit refuses a third run.
+ *   - the run limit refuses a third run, and "Start over" leaves no entry in the page;
+ *   - both themes lay out without horizontal scrolling at phone (390px) and desktop (1280px) width,
+ *     and every control has an accessible name.
+ *
+ * Environment:
+ *   DCM_BROWSERS=chromium,firefox,webkit  engines to run. Default: chromium is required; firefox and
+ *                                         webkit run if installed and are reported as UNTESTED if not.
+ *                                         An engine named explicitly here is required.
+ *   DCM_E2E_SKIP=1                        skip on purpose (exit 0). Without it, a missing Playwright
+ *                                         or a missing required browser is a failure (exit 1).
  */
+const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 
-let chromium;
+if (process.env.DCM_E2E_SKIP === '1') {
+  console.log('SKIPPED: DCM_E2E_SKIP=1 was set, so the browser test did not run.');
+  process.exit(0);
+}
+
+let playwright;
 try {
-  ({ chromium } = require('playwright'));
+  playwright = require('playwright');
 } catch (e) {
-  console.log('NOT RUN: Playwright is not installed, so the browser test did not run.');
+  console.log('FAILED: Playwright is not installed, so the browser test could not run. Set DCM_E2E_SKIP=1 to skip it on purpose.');
   process.exit(1);
 }
 
-const PAGE = 'file://' + path.resolve(__dirname, '../../index.html');
+const ROOT = path.resolve(__dirname, '../..');
+const NEUTRAL = 'dealcleared-match.html';
+const ELLUL = 'dealcleared-match-ellul.html';
+const url = (f) => 'file://' + path.join(ROOT, f);
+
+const explicit = process.env.DCM_BROWSERS ? process.env.DCM_BROWSERS.split(',').map((s) => s.trim()).filter(Boolean) : null;
+const ENGINES = explicit || ['chromium', 'firefox', 'webkit'];
+const required = (name) => (explicit ? true : name === 'chromium');
+
+/** Tests per engine; the run fails unless exactly this many ran and passed in every engine used. */
+const EXPECTED_PER_ENGINE = 12;
+
 let passed = 0;
 let failed = 0;
+const summary = [];
 
-async function newParty(browser, name, log) {
-  const context = await browser.newContext({ acceptDownloads: true });
+function newLog() {
+  return { requests: [], blocked: new Set(), responses: [], errors: [] };
+}
+
+async function newParty(browser, name, log, file, viewport = { width: 1280, height: 900 }) {
+  const context = await browser.newContext({ acceptDownloads: true, viewport });
   const page = await context.newPage();
-  // A request counts as having left the page unless Chromium reports it as blocked by the CSP.
+  const self = url(file);
   page.on('request', (r) => {
-    if (r.url() !== PAGE) log.requests.push(r);
+    if (r.url() !== self) log.requests.push(r);
   });
   page.on('requestfailed', (r) => {
-    if (r.failure() && r.failure().errorText === 'csp') log.blocked.add(r);
+    if (r.failure() && /csp|blocked|content security/i.test(r.failure().errorText)) log.blocked.add(r);
   });
   page.on('response', (r) => {
-    if (r.url() !== PAGE) log.responses.push(`${name}: ${r.status()} ${r.url()}`);
+    if (r.url() !== self) log.responses.push(`${name}: ${r.status()} ${r.url()}`);
   });
   page.on('websocket', (w) => log.responses.push(`${name}: websocket ${w.url()}`));
   page.on('pageerror', (e) => log.errors.push(`${name}: ${e.message}`));
@@ -46,10 +77,11 @@ async function newParty(browser, name, log) {
   });
   await page.addInitScript(() => {
     document.addEventListener('securitypolicyviolation', (e) => {
-      (window.__cspViolations = window.__cspViolations || []).push(e.violatedDirective + ' ' + e.blockedURI);
+      const w = /** @type {any} */ (window);
+      (w.__cspViolations = w.__cspViolations || []).push(e.violatedDirective + ' ' + e.blockedURI);
     });
   });
-  await page.goto(PAGE);
+  await page.goto(self);
   await page.waitForSelector('#lib-status.ok', { timeout: 30000 });
   return { context, page, name };
 }
@@ -65,7 +97,7 @@ async function setup(p, { deal, role, domain }) {
   await p.page.check('#readback-ok');
   await p.page.click('#entry-seal');
   const [dl] = await Promise.all([p.page.waitForEvent('download'), p.page.click('#opening-download')]);
-  const opening = require('fs').readFileSync(await dl.path(), 'utf8');
+  const opening = fs.readFileSync(await dl.path(), 'utf8');
   await p.page.check('#opening-saved');
   return { commit: await p.page.inputValue('#my-commit'), opening };
 }
@@ -94,9 +126,9 @@ async function exchange(a, b, { retry = false } = {}) {
   return [await a.page.textContent('#result-value'), await b.page.textContent('#result-value')];
 }
 
-async function fullCheck(browser, log, { deal, domainA, domainB, reuse }) {
-  const a = reuse ? reuse.a : await newParty(browser, 'A', log);
-  const b = reuse ? reuse.b : await newParty(browser, 'B', log);
+async function fullCheck(browser, log, { deal, domainA, domainB, reuse, file = NEUTRAL }) {
+  const a = reuse ? reuse.a : await newParty(browser, 'A', log, file);
+  const b = reuse ? reuse.b : await newParty(browser, 'B', log, file);
   if (reuse) {
     await a.page.click('#reset');
     await b.page.click('#reset');
@@ -110,31 +142,47 @@ async function fullCheck(browser, log, { deal, domainA, domainB, reuse }) {
   return { a, b, ca, cb };
 }
 
-async function t(name, fn) {
+async function t(engine, name, fn) {
   try {
     await fn();
     passed++;
-    console.log(`ok   ${name}`);
+    console.log(`ok   [${engine}] ${name}`);
   } catch (e) {
     failed++;
-    console.log(`FAIL ${name}\n     ${e && e.stack ? e.stack.split('\n').slice(0, 3).join('\n     ') : e}`);
+    console.log(`FAIL [${engine}] ${name}\n     ${e && e.stack ? e.stack.split('\n').slice(0, 3).join('\n     ') : e}`);
   }
 }
 
-(async () => {
-  const browser = await chromium.launch();
-  const log = { requests: [], blocked: new Set(), responses: [], errors: [] };
+/** No horizontal scrolling, and every visible control fits inside the viewport. */
+async function assertLayout(page, label) {
+  const r = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const out = { scroll: doc.scrollWidth, width: window.innerWidth, overflow: [] };
+    for (const el of document.querySelectorAll('input, textarea, select, button, h1, h2, .brand, .readback, section')) {
+      const box = el.getBoundingClientRect();
+      if (box.width === 0 && box.height === 0) continue;
+      if (box.left < -1 || box.right > window.innerWidth + 1) out.overflow.push(`${el.tagName}#${el.id || el.className}: ${box.left}-${box.right}`);
+    }
+    return out;
+  });
+  assert.ok(r.scroll <= r.width, `${label}: page scrolls sideways (${r.scroll} > ${r.width})`);
+  assert.deepStrictEqual(r.overflow, [], `${label}: elements overflow the viewport`);
+}
+
+async function runEngine(engine, browser) {
+  const log = newLog();
   const escaped = () => log.requests.filter((r) => !log.blocked.has(r)).map((r) => `${r.method()} ${r.url()}`);
   let parties;
+  const T = (name, fn) => t(engine, name, fn);
 
-  await t('same domain (different spellings) gives Same on both sides', async () => {
+  await T('same domain (different spellings) gives Same on both sides', async () => {
     parties = await fullCheck(browser, log, { deal: 'E2E-001', domainA: 'https://www.Example.com/', domainB: 'example.com' });
     const [ra, rb] = await exchange(parties.a, parties.b);
     assert.strictEqual(ra, 'Same');
     assert.strictEqual(rb, 'Same');
   });
 
-  await t('the downloaded opening verifies against the posted fingerprint in the page', async () => {
+  await T('the downloaded opening verifies against the posted fingerprint in the page', async () => {
     const { a, ca } = parties;
     await a.page.click('#h-verify');
     await a.page.fill('#verify-commit', ca.commit);
@@ -147,34 +195,81 @@ async function t(name, fn) {
     assert.ok((await a.page.textContent('#verify-result')).startsWith('Not valid.'));
   });
 
-  await t('agreed retry on the same deal, different domains, gives Different', async () => {
+  await T('agreed retry on the same deal, different domains, gives Different', async () => {
     const p = await fullCheck(browser, log, { deal: 'E2E-001', domainA: 'example.com', domainB: 'example.org', reuse: parties });
     const [ra, rb] = await exchange(p.a, p.b, { retry: true });
     assert.strictEqual(ra, 'Different');
     assert.strictEqual(rb, 'Different');
   });
 
-  await t('a third run of the same deal is refused', async () => {
+  await T('a third run of the same deal is refused', async () => {
     await fullCheck(browser, log, { deal: 'E2E-001', domainA: 'example.com', domainB: 'example.com', reuse: parties });
     assert.ok(await parties.a.page.isDisabled('#compare-start'), 'start button should be disabled');
     const status = await parties.a.page.textContent('#limit-status');
     assert.match(status, /No more checks/);
   });
 
-  await t('no network requests were made by either party', async () => {
+  await T('"Start over" leaves no entry anywhere in the page or its storage', async () => {
+    const { a } = parties;
+    await a.page.click('#reset');
+    // Also in list mode: make choices, check them, then start over.
+    await a.page.fill('#deal-ref', 'E2E-FIELDS');
+    await a.page.check('input[name=role][value=initiator]');
+    await a.page.check('input[name=mode][value=fields]');
+    await a.page.click('#deal-next');
+    await a.page.waitForSelector('#field-region');
+    await a.page.selectOption('#field-region', 'north');
+    await a.page.selectOption('#field-sector', 'media');
+    await a.page.selectOption('#field-size', '1000+');
+    await a.page.click('#entry-check');
+    assert.match(await a.page.textContent('#readback-value'), /media/);
+    await a.page.click('#reset');
+    assert.strictEqual(await a.page.locator('#fields-selects select').count(), 0, 'list choices must be removed');
+    assert.strictEqual(await a.page.isChecked('input[name=mode][value=domain]'), true, 'mode is back to the default');
+    assert.strictEqual(await a.page.isChecked('input[name=role][value=initiator]'), false, 'who starts must be chosen again');
+    const left = await a.page.evaluate(() => {
+      // The list definition (#schema-json) holds the options, not anyone's entry.
+      const values = [...document.querySelectorAll('input, textarea, select')]
+        .filter((el) => el.id !== 'schema-json')
+        .map((el) => /** @type {HTMLInputElement} */ (el).value);
+      return { text: document.body.innerText, values: values.join('\n'), storage: JSON.stringify(Object.assign({}, localStorage)) };
+    });
+    for (const where of ['text', 'values', 'storage']) {
+      assert.ok(!/example\.(com|org)|\bmedia\b|1000\+/.test(left[where]), `entry left in ${where}`);
+    }
+  });
+
+  await T('international entries show both the Unicode and the xn-- form', async () => {
+    const { a } = parties;
+    await a.page.fill('#deal-ref', 'E2E-IDN');
+    await a.page.check('input[name=role][value=initiator]');
+    await a.page.click('#deal-next');
+    await a.page.fill('#domain-1', 'xn--bcher-kva.example');
+    await a.page.fill('#domain-2', 'bücher.example');
+    await a.page.click('#entry-check');
+    assert.strictEqual(await a.page.textContent('#readback-value'), 'bücher.example (xn--bcher-kva.example)');
+    assert.match(await a.page.textContent('#readback-note'), /xn--bcher-kva\.example/);
+    await a.page.fill('#domain-1', 'xn--abc.example');
+    await a.page.fill('#domain-2', 'xn--abc.example');
+    await a.page.click('#entry-check');
+    assert.match(await a.page.textContent('#entry-error'), /invalid international/);
+    await a.page.click('#reset');
+  });
+
+  await T('no network requests were made by either party', async () => {
     assert.strictEqual(log.requests.length, 0, 'no request should even be attempted during a check');
     assert.deepStrictEqual(log.responses, []);
   });
 
-  await t('no Content-Security-Policy violations and no page errors', async () => {
+  await T('no Content-Security-Policy violations and no page errors', async () => {
     for (const p of [parties.a, parties.b]) {
-      const v = await p.page.evaluate(() => window.__cspViolations || []);
+      const v = await p.page.evaluate(() => /** @type {any} */ (window).__cspViolations || []);
       assert.deepStrictEqual(v, []);
     }
     assert.deepStrictEqual(log.errors, []);
   });
 
-  await t('fetch, XHR, WebSocket and sendBeacon are all blocked by the page policy', async () => {
+  await T('fetch, XHR, WebSocket and sendBeacon are all blocked by the page policy', async () => {
     const r = await parties.a.page.evaluate(async () => {
       const out = {};
       try {
@@ -201,26 +296,130 @@ async function t(name, fn) {
       // which shows up as a violation and as the absence of any request.
       out.beacon = navigator.sendBeacon('https://example.com/', 'x') ? 'queued' : 'refused';
       await new Promise((r) => setTimeout(r, 500));
-      out.connectViolations = (window.__cspViolations || []).filter((v) => v.startsWith('connect-src')).length;
+      out.connectViolations = (/** @type {any} */ (window).__cspViolations || []).filter((v) => v.startsWith('connect-src')).length;
       return out;
     });
     console.log('     probe:', JSON.stringify(r));
     assert.strictEqual(r.fetch, 'blocked');
     assert.strictEqual(r.xhr, 'blocked');
-    assert.strictEqual(r.connectViolations, 4, 'fetch, XHR, WebSocket and beacon should each be stopped by connect-src');
+    // Chromium reports all four; other engines may not report the beacon as a violation.
+    if (engine === 'chromium') assert.strictEqual(r.connectViolations, 4, 'fetch, XHR, WebSocket and beacon should each be stopped by connect-src');
+    else assert.ok(r.connectViolations >= 3, 'fetch, XHR and WebSocket should each be stopped by connect-src');
     await new Promise((r) => setTimeout(r, 300));
     assert.deepStrictEqual(escaped(), [], 'every attempted request must be blocked by the CSP');
     assert.deepStrictEqual(log.responses, [], 'nothing may come back from the network');
   });
 
-  await browser.close();
-  const total = passed + failed;
-  console.log(`\nbrowser tests: ${total} | passed: ${passed} | failed: ${failed}`);
-  const EXPECTED = 7;
-  if (total !== EXPECTED || failed !== 0) {
-    console.log(`EXPECTED ${EXPECTED} passing browser tests.`);
+  await T('the Ellul Solutions build runs the same check: Same, matching codes, no requests', async () => {
+    const elog = newLog();
+    const p = await fullCheck(browser, elog, { deal: 'E2E-ELLUL', domainA: 'example.com', domainB: 'EXAMPLE.com/x', file: ELLUL });
+    const [ra, rb] = await exchange(p.a, p.b);
+    assert.deepStrictEqual([ra, rb], ['Same', 'Same']);
+    assert.strictEqual(await p.a.page.evaluate(() => document.fonts.check('16px "Source Sans 3"')), true, 'embedded font available');
+    assert.match(await p.a.page.evaluate(() => getComputedStyle(document.body).fontFamily), /Source Sans 3/);
+    assert.strictEqual(elog.requests.length, 0);
+    assert.deepStrictEqual(elog.errors, []);
+    for (const q of [p.a, p.b]) assert.deepStrictEqual(await q.page.evaluate(() => /** @type {any} */ (window).__cspViolations || []), []);
+    await p.a.context.close();
+    await p.b.context.close();
+  });
+
+  await T('both themes fit phone (390px) and desktop (1280px) widths at every step', async () => {
+    for (const file of [NEUTRAL, ELLUL]) {
+      for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+        const vlog = newLog();
+        const a = await newParty(browser, 'A', vlog, file, viewport);
+        const b = await newParty(browser, 'B', vlog, file, viewport);
+        const label = `${file} @${viewport.width}`;
+        await assertLayout(a.page, label + ' start');
+        const ca = await setup(a, { deal: 'E2E-LAYOUT-' + viewport.width, role: 'initiator', domain: 'a-rather-long-subdomain-name.example.com' });
+        const cb = await setup(b, { deal: 'E2E-LAYOUT-' + viewport.width, role: 'responder', domain: 'example.com' });
+        await a.page.fill('#their-commit', cb.commit);
+        await a.page.click('#seal-next');
+        await b.page.fill('#their-commit', ca.commit);
+        await b.page.click('#seal-next');
+        await assertLayout(a.page, label + ' sealed');
+        await exchange(a, b);
+        await assertLayout(a.page, label + ' result');
+        await assertLayout(b.page, label + ' result (B)');
+        assert.deepStrictEqual(vlog.errors, []);
+        await a.context.close();
+        await b.context.close();
+      }
+    }
+  });
+
+  await T('every control has an accessible name and can be reached by keyboard', async () => {
+    for (const file of [NEUTRAL, ELLUL]) {
+      const p = await newParty(browser, 'K', newLog(), file);
+      const unnamed = await p.page.evaluate(() => {
+        const out = [];
+        for (const el of document.querySelectorAll('input, textarea, select, button')) {
+          const e = /** @type {HTMLInputElement} */ (el);
+          const named = (e.labels && e.labels.length > 0) || e.getAttribute('aria-label') || (el.tagName === 'BUTTON' && el.textContent.trim());
+          if (!named) out.push(el.id || el.outerHTML.slice(0, 60));
+        }
+        return out;
+      });
+      assert.deepStrictEqual(unnamed, [], `${file}: controls without a label`);
+      // Keyboard: Tab from the top reaches the deal reference, then the role radios.
+      await p.page.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).blur());
+      const seen = [];
+      for (let i = 0; i < 6; i++) {
+        await p.page.keyboard.press('Tab');
+        seen.push(await p.page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.getAttribute('name'))));
+      }
+      assert.ok(seen.includes('deal-ref'), `${file}: deal reference not reachable by Tab: ${seen.join(',')}`);
+      assert.ok(seen.includes('role'), `${file}: role choice not reachable by Tab: ${seen.join(',')}`);
+      await p.context.close();
+    }
+  });
+}
+
+(async () => {
+  for (const f of [NEUTRAL, ELLUL]) {
+    if (!fs.existsSync(path.join(ROOT, f))) {
+      console.log(`FAILED: ${f} is missing. Run node scripts/build.js first.`);
+      process.exit(1);
+    }
+  }
+  let ran = 0;
+  let problems = 0;
+  for (const engine of ENGINES) {
+    if (!playwright[engine]) {
+      console.log(`FAILED: unknown browser engine "${engine}"`);
+      process.exit(1);
+    }
+    let browser;
+    try {
+      browser = await playwright[engine].launch();
+    } catch (e) {
+      const line = String(e && e.message).split('\n')[0];
+      if (required(engine)) {
+        console.log(`FAILED: ${engine} is required but could not be started: ${line}`);
+        problems++;
+      } else {
+        console.log(`UNTESTED: ${engine} is not installed here, so the pages were not tested in it.`);
+        summary.push(`${engine}: UNTESTED (not installed)`);
+      }
+      continue;
+    }
+    const before = { passed, failed };
+    await runEngine(engine, browser);
+    await browser.close();
+    ran++;
+    const p = passed - before.passed;
+    const f = failed - before.failed;
+    summary.push(`${engine} ${browser.version()}: ${p} passed, ${f} failed of ${EXPECTED_PER_ENGINE}`);
+    if (p + f !== EXPECTED_PER_ENGINE || f !== 0) problems++;
+  }
+  console.log('\n' + summary.join('\n'));
+  console.log(`browser tests: ${passed + failed} | passed: ${passed} | failed: ${failed} | engines run: ${ran}`);
+  if (ran === 0 || problems !== 0) {
+    console.log(`BROWSER TESTS FAILED (expected ${EXPECTED_PER_ENGINE} passing tests in every engine that ran)`);
     process.exit(1);
   }
+  console.log(`ALL BROWSER TESTS PASSED in ${ran} engine(s)`);
 })().catch((e) => {
   console.error(e);
   process.exit(1);
