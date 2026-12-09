@@ -52,11 +52,35 @@ test('the dropped path is reported so the read-back can show it', () => {
   assert.strictEqual(core.normaliseDomain('example.com/').dropped, '/');
 });
 
-test('international input is flagged, and invalid punycode is rejected', () => {
-  assert.strictEqual(core.normaliseDomain('bücher.example').international, true);
-  assert.strictEqual(core.normaliseDomain('xn--bcher-kva.example').international, false);
-  rejects('xn--zz.com');
-  rejects('shop.xn--.com');
+test('international input is flagged and shown in both forms; invalid punycode is rejected', () => {
+  const u = core.normaliseDomain('bücher.example');
+  assert.deepStrictEqual([u.international, u.value, u.unicode], [true, 'xn--bcher-kva.example', 'bücher.example']);
+  assert.strictEqual(core.displayDomain(u), 'bücher.example (xn--bcher-kva.example)');
+  // Typed directly as punycode: also flagged, and the Unicode form is recovered for display.
+  const p = core.normaliseDomain('XN--BCHER-KVA.example');
+  assert.deepStrictEqual([p.international, p.value, p.unicode], [true, 'xn--bcher-kva.example', 'bücher.example']);
+  // Look-alike letters from another alphabet: both forms are shown, so the difference is visible.
+  const cyr = core.normaliseDomain('еxample.com'); // first letter is Cyrillic
+  assert.ok(cyr.ok && cyr.international && cyr.value.startsWith('xn--'));
+  assert.notStrictEqual(core.displayDomain(cyr), 'example.com');
+  assert.ok(core.displayDomain(cyr).includes(cyr.value));
+  // Plain ASCII: one form.
+  const a = core.normaliseDomain('example.com');
+  assert.deepStrictEqual([a.international, core.displayDomain(a)], [false, 'example.com']);
+  // Invalid punycode: not decodable, decodes to plain ASCII, or not the standard form.
+  for (const bad of ['xn--zz.com', 'shop.xn--.com', 'xn--abc.com', 'xn--a.com', 'xn--99999999999.com', 'xn--bcher-kva9.example']) rejects(bad);
+  // Valid punycode of a decomposed (NFD) name decodes, but is not the standard form, so it is refused.
+  assert.strictEqual(core.punycodeDecodeLabel('bucher-xyd'), 'bu\u0308cher');
+  rejects('xn--bucher-xyd.example');
+});
+
+test('the punycode decoder matches RFC 3492 examples and refuses malformed input', () => {
+  assert.strictEqual(core.punycodeDecodeLabel('bcher-kva'), 'bücher');
+  assert.strictEqual(core.punycodeDecodeLabel('mnchen-3ya'), 'münchen');
+  assert.strictEqual(core.punycodeDecodeLabel('ls8h'), '\u{1F4A9}');
+  assert.strictEqual(core.punycodeDecodeLabel('ihqwcrb4cv8a8dqg056pqjye'), '他们为什么不说中文'); // RFC 3492 7.1 (B)
+  assert.strictEqual(core.punycodeDecodeLabel('egbpdaj6bu4bxfgehfvwxn'), 'ليهمابتكلموشعربي؟'); // RFC 3492 7.1 (A)
+  for (const bad of ['', 'zz', '9999999999999', 'ab~c', 'a'.repeat(60), 'ü-abc']) assert.strictEqual(core.punycodeDecodeLabel(bad), null, bad);
 });
 
 test('subdomains other than one leading www. are kept', () => {
@@ -97,12 +121,12 @@ test('non-string input is handled safely', () => {
 });
 
 test('deal reference is trimmed and upper-cased', () => {
-  assert.deepStrictEqual(core.normaliseDealRef('  sft-001 '), { ok: true, value: 'SFT-001' });
+  assert.deepStrictEqual(core.normaliseDealRef('  deal-001 '), { ok: true, value: 'DEAL-001' });
   assert.deepStrictEqual(core.normaliseDealRef('Deal_42'), { ok: true, value: 'DEAL_42' });
 });
 
 test('invalid deal references are rejected', () => {
-  for (const s of ['', '   ', 'SFT 001', 'SFT|001', 'SFT/001', '-SFT', 'SFT-', 'A'.repeat(65), 'SFT.001', 'ÄBC']) {
+  for (const s of ['', '   ', 'DEAL 001', 'DEAL|001', 'DEAL/001', '-DEAL', 'DEAL-', 'A'.repeat(65), 'DEAL.001', 'ÄBC']) {
     assert.strictEqual(core.normaliseDealRef(s).ok, false, s);
   }
   assert.strictEqual(core.normaliseDealRef('A'.repeat(64)).ok, true);
@@ -120,8 +144,8 @@ test('compared bytes are length-prefixed, so field boundaries cannot be shifted'
 });
 
 test('compared bytes bind the deal reference', () => {
-  const a = core.comparedSecretBytes('SFT-001', 'domain:example.com');
-  const b = core.comparedSecretBytes('SFT-002', 'domain:example.com');
+  const a = core.comparedSecretBytes('DEAL-001', 'domain:example.com');
+  const b = core.comparedSecretBytes('DEAL-002', 'domain:example.com');
   assert.notDeepStrictEqual(Buffer.from(a), Buffer.from(b));
 });
 
@@ -132,6 +156,6 @@ test('compared bytes follow the documented layout', () => {
     l.writeUInt32BE(b.length);
     return Buffer.concat([l, b]);
   };
-  const expected = Buffer.concat([lp('blindmatch-secret-v1'), lp('SFT-001'), lp('domain:example.com')]);
-  assert.deepStrictEqual(Buffer.from(core.comparedSecretBytes('SFT-001', 'domain:example.com')), expected);
+  const expected = Buffer.concat([lp('dealcleared-match-secret-v1'), lp('DEAL-001'), lp('domain:example.com')]);
+  assert.deepStrictEqual(Buffer.from(core.comparedSecretBytes('DEAL-001', 'domain:example.com')), expected);
 });

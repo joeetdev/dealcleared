@@ -5,14 +5,15 @@
 <meta http-equiv="Content-Security-Policy" content="{{CSP}}">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>blindmatch</title>
+<meta name="description" content="DealCleared Match: check whether you and another party hold the same secret, revealing only Same or Different. Runs offline in your browser.">
+<title>DealCleared Match</title>
 <style>{{STYLE}}</style>
 </head>
 <body>
 <main>
 <header>
-  <h1>blindmatch</h1>
+  <div class="brandbar">{{BRAND}}</div>
+  <h1>DealCleared Match</h1>
   <p class="lead">Find out whether you and another party hold the same secret (for example, a buyer's website) without either of you revealing it. You learn only <strong>Same</strong> or <strong>Different</strong>.</p>
   <p id="lib-status" class="status" role="status">Loading the comparison library…</p>
   <noscript><p class="error">This page needs JavaScript to run. It works offline and makes no network connections.</p></noscript>
@@ -21,7 +22,7 @@
 <section id="sec-deal" aria-labelledby="h-deal">
   <h2 id="h-deal"><span class="num">1</span> The deal</h2>
   <label for="deal-ref">Deal reference you have both agreed</label>
-  <input id="deal-ref" autocomplete="off" spellcheck="false" placeholder="SFT-001" maxlength="64">
+  <input id="deal-ref" autocomplete="off" spellcheck="false" placeholder="DEAL-001" maxlength="64">
   <fieldset>
     <legend>Who starts?</legend>
     <label class="choice"><input type="radio" name="role" value="initiator"> I start (I send the first block)</label>
@@ -80,7 +81,7 @@
   <button id="opening-download" type="button" class="secondary">Download my opening</button>
   <label class="choice"><input type="checkbox" id="opening-saved"> I have saved my opening somewhere safe</label>
   <label for="their-commit">The other side's sealed fingerprint (paste it from the chat)</label>
-  <textarea id="their-commit" rows="3" spellcheck="false" placeholder="BLINDMATCH-COMMIT-V1|SFT-001|…"></textarea>
+  <textarea id="their-commit" rows="3" spellcheck="false" placeholder="DEALCLEARED-COMMIT-V1|DEAL-001|…"></textarea>
   <p id="seal-error" class="error" role="alert" hidden></p>
   <button id="seal-next" type="button">Continue to the comparison</button>
 </section>
@@ -101,7 +102,7 @@
   </div>
   <div id="in-box" hidden>
     <label for="in-block" id="in-label">Paste the other side's block</label>
-    <textarea id="in-block" rows="5" spellcheck="false" placeholder="BLINDMATCH|v1|…"></textarea>
+    <textarea id="in-block" rows="5" spellcheck="false" placeholder="DEALCLEARED|v1|…"></textarea>
     <button id="in-submit" type="button">Use this block</button>
   </div>
   <p id="compare-error" class="error" role="alert" hidden></p>
@@ -125,9 +126,9 @@
     <summary id="h-verify">Verify a sealed fingerprint</summary>
     <p>If someone shares their opening with you, check it against the fingerprint they posted before the check.</p>
     <label for="verify-commit">Sealed fingerprint (as posted)</label>
-    <textarea id="verify-commit" rows="3" spellcheck="false" placeholder="BLINDMATCH-COMMIT-V1|SFT-001|…"></textarea>
+    <textarea id="verify-commit" rows="3" spellcheck="false" placeholder="DEALCLEARED-COMMIT-V1|DEAL-001|…"></textarea>
     <label for="verify-opening">Opening</label>
-    <textarea id="verify-opening" rows="6" spellcheck="false" placeholder="BLINDMATCH-OPENING-V1&#10;deal: …&#10;secret: …&#10;nonce: …"></textarea>
+    <textarea id="verify-opening" rows="6" spellcheck="false" placeholder="DEALCLEARED-OPENING-V1&#10;deal: …&#10;secret: …&#10;nonce: …"></textarea>
     <label for="verify-file">or load an opening file</label>
     <input id="verify-file" type="file" accept=".txt,text/plain">
     <button id="verify-run" type="button" class="secondary">Verify</button>
@@ -137,7 +138,7 @@
 
 <footer>
   <p><strong>What this page does not do.</strong> It makes no network connections and has no server. It cannot stop the other side typing a guess instead of their real entry. But each guess needs a live run with you, runs are limited, and the sealed fingerprints let either side show later what it entered, if it opens its fingerprint.</p>
-  <p class="small">blindmatch {{VERSION}} · cryptography: Themis Secure Comparator (wasm-themis {{THEMIS_VERSION}}, Apache-2.0, Cossack Labs) · WebAssembly SHA-256 {{THEMIS_WASM_SHA256}}</p>
+  <p class="small">DealCleared Match {{VERSION}} · cryptography: Themis Secure Comparator (wasm-themis {{THEMIS_VERSION}}, Apache-2.0, Cossack Labs) · WebAssembly SHA-256 {{THEMIS_WASM_SHA256}}</p>
 </footer>
 </main>
 <script type="application/octet-stream" id="libthemis-wasm">{{WASM_B64}}</script>

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * blindmatch core: everything except the user interface and the Themis loader.
+ * DealCleared Match core: everything except the user interface and the Themis loader.
  *
  * Pure logic, no DOM, no network. Runs unchanged in browsers and in Node (>= 20).
  * Uses only standard platform APIs: TextEncoder, URL (for IDN to punycode),
@@ -11,18 +11,18 @@
  * it only frames the input and the messages.
  */
 
-const TOOL_VERSION = '1.0.0';
-const PROTOCOL = 'BLINDMATCH';
+const TOOL_VERSION = '1.1.0';
+const PROTOCOL = 'DEALCLEARED';
 const PROTOCOL_VERSION = 'v1';
-const SECRET_DOMAIN = 'blindmatch-secret-v1';
-const COMMIT_DOMAIN = 'blindmatch-commit-v1';
-const COMMIT_PREFIX = 'BLINDMATCH-COMMIT-V1';
-const OPENING_HEADER = 'BLINDMATCH-OPENING-V1';
+const SECRET_DOMAIN = 'dealcleared-match-secret-v1';
+const COMMIT_DOMAIN = 'dealcleared-match-commit-v1';
+const COMMIT_PREFIX = 'DEALCLEARED-COMMIT-V1';
+const OPENING_HEADER = 'DEALCLEARED-OPENING-V1';
 const NONCE_BYTES = 32;
 const RUN_ID_BYTES = 8;
 const TOTAL_STEPS = 4;
 const MAX_RUNS_PER_DEAL = 2;
-const LEDGER_KEY = 'blindmatch.runs.v1';
+const LEDGER_KEY = 'dealcleared-match.runs.v1';
 
 /**
  * Exact payload sizes (bytes) of the four Secure Comparator messages produced by the pinned
@@ -33,10 +33,10 @@ const STEP_PAYLOAD_BYTES = Object.freeze({ 1: 192, 2: 352, 3: 256, 4: 96 });
 /** Who sends which step. The initiator sends 1 and 3, the responder sends 2 and 4. */
 const STEP_SENDER = Object.freeze({ 1: 'initiator', 2: 'responder', 3: 'initiator', 4: 'responder' });
 
-class BlindmatchError extends Error {
+class MatchError extends Error {
   constructor(code, message) {
     super(message);
-    this.name = 'BlindmatchError';
+    this.name = 'MatchError';
     this.code = code;
   }
 }
@@ -77,7 +77,7 @@ function toHex(bytes) {
 
 function fromHex(hex) {
   if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
-    throw new BlindmatchError('bad-hex', 'Expected lowercase hexadecimal.');
+    throw new MatchError('bad-hex', 'Expected lowercase hexadecimal.');
   }
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -92,7 +92,7 @@ function toBase64Url(bytes) {
 
 function fromBase64Url(s) {
   if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) {
-    throw new BlindmatchError('bad-base64', 'The message contains characters that do not belong in it.');
+    throw new MatchError('bad-base64', 'The message contains characters that do not belong in it.');
   }
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4);
   const bin = atob(b64);
@@ -100,7 +100,7 @@ function fromBase64Url(s) {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   // Reject non-canonical encodings so a given payload has exactly one valid text form.
   if (toBase64Url(out) !== s) {
-    throw new BlindmatchError('bad-base64', 'The message is not encoded correctly.');
+    throw new MatchError('bad-base64', 'The message is not encoded correctly.');
   }
   return out;
 }
@@ -113,7 +113,7 @@ function randomBytes(n) {
 
 async function sha256(bytes) {
   if (!globalThis.crypto || !globalThis.crypto.subtle) {
-    throw new BlindmatchError(
+    throw new MatchError(
       'no-webcrypto',
       'This browser does not provide SHA-256 (Web Crypto). Open the page over https or as a local file in a current browser.'
     );
@@ -138,7 +138,7 @@ const DEAL_REF_RE = /^[A-Z0-9](?:[A-Z0-9_-]{0,62}[A-Z0-9])?$/;
  */
 function normaliseDealRef(input) {
   const v = String(input == null ? '' : input).trim().toUpperCase();
-  if (!v) return { ok: false, error: 'Enter the deal reference you both agreed, for example SFT-001.' };
+  if (!v) return { ok: false, error: 'Enter the deal reference you both agreed, for example DEAL-001.' };
   if (!DEAL_REF_RE.test(v)) {
     return {
       ok: false,
@@ -154,16 +154,97 @@ const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 
 /**
+ * Decode one punycode label (RFC 3492), without its "xn--" prefix. Returns null if it is not
+ * valid punycode. Used only to show the user the Unicode form of an international name and to
+ * refuse invalid "xn--" labels; the compared value is always the ASCII (xn--) form.
+ * @param {string} input
+ * @returns {string|null}
+ */
+function punycodeDecodeLabel(input) {
+  const BASE = 36;
+  const T_MIN = 1;
+  const T_MAX = 26;
+  const SKEW = 38;
+  const DAMP = 700;
+  const MAXINT = 0x7fffffff;
+  /** @type {(delta: number, numPoints: number, first: boolean) => number} */
+  const adapt = (delta, numPoints, first) => {
+    delta = first ? Math.floor(delta / DAMP) : delta >> 1;
+    delta += Math.floor(delta / numPoints);
+    let k = 0;
+    while (delta > ((BASE - T_MIN) * T_MAX) >> 1) {
+      delta = Math.floor(delta / (BASE - T_MIN));
+      k += BASE;
+    }
+    return k + Math.floor(((BASE - T_MIN + 1) * delta) / (delta + SKEW));
+  };
+  /** @type {(c: number) => number} */
+  const digitOf = (c) => {
+    if (c >= 0x30 && c <= 0x39) return c - 22; // 0-9 -> 26-35
+    if (c >= 0x41 && c <= 0x5a) return c - 0x41; // A-Z -> 0-25
+    if (c >= 0x61 && c <= 0x7a) return c - 0x61; // a-z -> 0-25
+    return BASE;
+  };
+  if (typeof input !== 'string' || input.length === 0 || input.length > 59) return null;
+  /** @type {number[]} */
+  const output = [];
+  const b = input.lastIndexOf('-');
+  for (let j = 0; j < Math.max(b, 0); j++) {
+    const c = input.charCodeAt(j);
+    if (c >= 0x80) return null;
+    output.push(c);
+  }
+  let n = 128;
+  let i = 0;
+  let bias = 72;
+  for (let idx = b > 0 ? b + 1 : 0; idx < input.length; ) {
+    const oldi = i;
+    let w = 1;
+    for (let k = BASE; ; k += BASE) {
+      if (idx >= input.length) return null;
+      const digit = digitOf(input.charCodeAt(idx++));
+      if (digit >= BASE) return null;
+      if (digit > Math.floor((MAXINT - i) / w)) return null;
+      i += digit * w;
+      const t = k <= bias ? T_MIN : k >= bias + T_MAX ? T_MAX : k - bias;
+      if (digit < t) break;
+      if (w > Math.floor(MAXINT / (BASE - t))) return null;
+      w *= BASE - t;
+    }
+    const len = output.length + 1;
+    bias = adapt(i - oldi, len, oldi === 0);
+    if (Math.floor(i / len) > MAXINT - n) return null;
+    n += Math.floor(i / len);
+    i %= len;
+    if (n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return null;
+    output.splice(i, 0, n);
+    i++;
+  }
+  return String.fromCodePoint(...output);
+}
+
+/**
+ * @typedef {{ok: true, value: string, dropped: string, international: boolean, unicode: string}} DomainOk
+ * @typedef {{ok: false, error: string}} Failure
+ */
+
+/**
  * Deterministic domain normalisation.
  *  1. Unicode NFC, trim, lower-case.
  *  2. Remove a scheme ("https://", "http://", any "xyz://") or a leading "//".
  *  3. Remove everything from the first "/", "?" or "#" (path, query, fragment, trailing slash).
- *  4. Remove any "user@" part and any ":port".
+ *  4. Refuse anything containing "@". Remove any ":port".
  *  5. Remove trailing dots.
  *  6. Convert international names to punycode (IDNA, via the standard URL parser).
  *  7. Remove one leading "www.".
  *  8. Check it looks like a domain: at least two labels, each 1-63 of a-z, 0-9, "-" (not at the
  *     ends), total length at most 253, last label alphabetic or punycode.
+ *  9. Every "xn--" label must be valid punycode that decodes to non-ASCII text, and the decoded
+ *     name must convert back to exactly the same ASCII form. Otherwise the entry is refused.
+ *
+ * The result carries both forms: `value` (ASCII, what is compared) and `unicode` (for display).
+ * @param {unknown} input
+ * @returns {DomainOk|Failure}
  */
 function normaliseDomain(input) {
   const original = String(input == null ? '' : input).normalize('NFC').trim();
@@ -184,8 +265,7 @@ function normaliseDomain(input) {
   }
   s = s.replace(/:\d*$/, '');
   s = s.replace(/\.+$/, '');
-  const international = /[^\x21-\x7e]/.test(s);
-  if (international) {
+  if (/[^\x21-\x7e]/.test(s)) {
     if (/\s/.test(s)) return { ok: false, error: 'A domain cannot contain spaces.' };
     let host;
     try {
@@ -197,16 +277,6 @@ function normaliseDomain(input) {
     s = host.toLowerCase().replace(/\.+$/, '');
   }
   if (s.startsWith('www.')) s = s.slice(4);
-  if (/(^|\.)xn--/.test(s)) {
-    // Punycode typed directly must be valid punycode: it must survive the standard converter.
-    let check = null;
-    try {
-      check = new URL('http://' + s + '/').hostname;
-    } catch (e) {
-      check = null;
-    }
-    if (check !== s) return { ok: false, error: 'That domain contains an invalid international (xn--) part.' };
-  }
   if (s.length > 253) return { ok: false, error: 'That domain is too long.' };
   const labels = s.split('.');
   if (labels.length < 2) {
@@ -223,7 +293,40 @@ function normaliseDomain(input) {
   if (!TLD_RE.test(labels[labels.length - 1])) {
     return { ok: false, error: 'The last part of the domain (for example ".com") does not look right.' };
   }
-  return { ok: true, value: s, dropped, international };
+  const invalidIdn = { ok: /** @type {const} */ (false), error: 'That domain contains an invalid international (xn--) part.' };
+  const unicodeLabels = [];
+  let international = false;
+  for (const l of labels) {
+    if (!l.startsWith('xn--')) {
+      unicodeLabels.push(l);
+      continue;
+    }
+    international = true;
+    const decoded = punycodeDecodeLabel(l.slice(4));
+    if (decoded === null || !/[^\x00-\x7f]/.test(decoded)) return invalidIdn;
+    unicodeLabels.push(decoded);
+  }
+  const unicode = unicodeLabels.join('.');
+  if (international) {
+    // The Unicode form must convert back to exactly the ASCII form we compare.
+    let back = null;
+    try {
+      back = new URL('http://' + unicode + '/').hostname;
+    } catch (e) {
+      back = null;
+    }
+    if (back !== s) return invalidIdn;
+  }
+  return { ok: true, value: s, dropped, international, unicode };
+}
+
+/**
+ * Text to show for a normalised domain: the Unicode form, and the xn-- form if it differs.
+ * @param {{value: string, unicode: string}} d
+ * @returns {string}
+ */
+function displayDomain(d) {
+  return d.unicode && d.unicode !== d.value ? `${d.unicode} (${d.value})` : d.value;
 }
 
 /* --------------------------------------------------------------- fields */
@@ -255,11 +358,11 @@ function parseSchema(input) {
     try {
       obj = JSON.parse(input);
     } catch (e) {
-      throw new BlindmatchError('bad-schema', 'The schema is not valid JSON.');
+      throw new MatchError('bad-schema', 'The schema is not valid JSON.');
     }
   }
   const fail = (m) => {
-    throw new BlindmatchError('bad-schema', m);
+    throw new MatchError('bad-schema', m);
   };
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) fail('The schema must be a JSON object.');
   if (typeof obj.id !== 'string' || !SCHEMA_ID_RE.test(obj.id)) {
@@ -310,7 +413,7 @@ function schemaCanonical(schema) {
 
 /** Short fingerprint (first 16 hex characters of SHA-256) so both sides can check they agree. */
 async function schemaFingerprint(schema) {
-  return toHex(await sha256(utf8('blindmatch-schema-v1\n' + schemaCanonical(schema)))).slice(0, 16);
+  return toHex(await sha256(utf8('dealcleared-match-schema-v1\n' + schemaCanonical(schema)))).slice(0, 16);
 }
 
 /**
@@ -345,7 +448,10 @@ function domainSecret(normalisedDomain) {
 
 /** Human-readable read-back of a canonical secret string. */
 function describeSecret(canonical) {
-  if (canonical.startsWith('domain:')) return canonical.slice(7);
+  if (canonical.startsWith('domain:')) {
+    const d = normaliseDomain(canonical.slice(7));
+    return d.ok && d.value === canonical.slice(7) ? displayDomain(d) : canonical.slice(7);
+  }
   if (canonical.startsWith('fields:')) return canonical.slice(canonical.indexOf(';') + 1).split(';').join(', ');
   return canonical;
 }
@@ -362,12 +468,12 @@ function comparedSecretBytes(dealRef, canonicalSecret) {
 
 /**
  * Sealed fingerprint (commitment):
- *   SHA-256( LP("blindmatch-commit-v1") || LP(deal ref) || LP(canonical secret) || LP(nonce) )
+ *   SHA-256( LP("dealcleared-match-commit-v1") || LP(deal ref) || LP(canonical secret) || LP(nonce) )
  * where LP(x) is a 4-byte big-endian length followed by x, and nonce is 32 random bytes.
  */
 async function computeCommitment(dealRef, canonicalSecret, nonce) {
   if (!(nonce instanceof Uint8Array) || nonce.length !== NONCE_BYTES) {
-    throw new BlindmatchError('bad-nonce', 'The nonce must be exactly 32 bytes.');
+    throw new MatchError('bad-nonce', 'The nonce must be exactly 32 bytes.');
   }
   return toHex(await sha256(lengthPrefixed([COMMIT_DOMAIN, dealRef, canonicalSecret, nonce])));
 }
@@ -376,18 +482,18 @@ function formatCommitment(dealRef, commitmentHex) {
   return `${COMMIT_PREFIX}|${dealRef}|${commitmentHex}`;
 }
 
-/** Parse a posted fingerprint line, e.g. "BLINDMATCH-COMMIT-V1|SFT-001|<64 hex>". */
+/** Parse a posted fingerprint line, e.g. "DEALCLEARED-COMMIT-V1|DEAL-001|<64 hex>". */
 function parseCommitment(text) {
   const t = String(text == null ? '' : text).replace(/\s+/g, '');
-  const m = /^BLINDMATCH-COMMIT-V1\|([^|]+)\|([0-9a-fA-F]{64})$/.exec(t);
+  const m = /^DEALCLEARED-COMMIT-V1\|([^|]+)\|([0-9a-fA-F]{64})$/.exec(t);
   if (!m) {
-    throw new BlindmatchError(
+    throw new MatchError(
       'bad-commitment',
-      'That is not a sealed fingerprint. It should look like BLINDMATCH-COMMIT-V1|SFT-001|followed by 64 characters.'
+      'That is not a sealed fingerprint. It should look like DEALCLEARED-COMMIT-V1|DEAL-001|followed by 64 characters.'
     );
   }
   const deal = normaliseDealRef(m[1]);
-  if (!deal.ok || deal.value !== m[1]) throw new BlindmatchError('bad-commitment', 'The fingerprint has an invalid deal reference.');
+  if (!deal.ok || deal.value !== m[1]) throw new MatchError('bad-commitment', 'The fingerprint has an invalid deal reference.');
   return { dealRef: m[1], commitment: m[2].toLowerCase() };
 }
 
@@ -417,7 +523,7 @@ function parseOpening(text) {
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
   const bad = () => {
-    throw new BlindmatchError('bad-opening', 'That is not a blindmatch opening. It should start with BLINDMATCH-OPENING-V1.');
+    throw new MatchError('bad-opening', 'That is not a DealCleared Match opening. It should start with DEALCLEARED-OPENING-V1.');
   };
   if (lines[0] !== OPENING_HEADER) bad();
   const kv = {};
@@ -429,7 +535,7 @@ function parseOpening(text) {
     kv[k] = l.slice(i + 1).trim();
   }
   for (const k of ['deal', 'secret', 'nonce']) if (!(k in kv)) bad();
-  if (!/^[0-9a-f]{64}$/.test(kv.nonce)) throw new BlindmatchError('bad-opening', 'The nonce in the opening must be 64 hexadecimal characters.');
+  if (!/^[0-9a-f]{64}$/.test(kv.nonce)) throw new MatchError('bad-opening', 'The nonce in the opening must be 64 hexadecimal characters.');
   return { dealRef: kv.deal, canonicalSecret: kv.secret, nonceHex: kv.nonce, commitment: kv.commitment || null };
 }
 
@@ -452,7 +558,7 @@ async function verifyOpening(commitmentLine, openingText) {
 
 /**
  * Wire format of one copy-paste block (one line):
- *   BLINDMATCH|v1|<deal ref>|run=<16 hex>|step=<n>/4|<base64url payload>|chk=<8 hex>
+ *   DEALCLEARED|v1|<deal ref>|run=<16 hex>|step=<n>/4|<base64url payload>|chk=<8 hex>
  * chk is the first 8 hex characters of SHA-256 of everything before "|chk=". It catches
  * copy-paste damage; it is not a security feature (Secure Comparator protects the content).
  * All whitespace is ignored when reading, so line-wrapping by a chat app does no harm.
@@ -465,33 +571,33 @@ async function encodeMessage({ dealRef, runId, step, payload }) {
 
 async function decodeMessage(text) {
   const t = String(text == null ? '' : text).replace(/\s+/g, '');
-  if (!t) throw new BlindmatchError('empty', 'Paste the block the other side sent you.');
+  if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
   const parts = t.split('|');
   if (parts[0] !== PROTOCOL) {
-    throw new BlindmatchError('not-blindmatch', 'That is not a blindmatch block. It should start with BLINDMATCH|v1|.');
+    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. It should start with DEALCLEARED|v1|.');
   }
   if (parts[1] !== PROTOCOL_VERSION) {
-    throw new BlindmatchError('version', `This block uses protocol "${parts[1]}". This page only understands ${PROTOCOL_VERSION}.`);
+    throw new MatchError('version', `This block uses protocol "${parts[1]}". This page only understands ${PROTOCOL_VERSION}.`);
   }
-  if (parts.length !== 7) throw new BlindmatchError('malformed', 'The block is incomplete or damaged. Copy the whole block again.');
+  if (parts.length !== 7) throw new MatchError('malformed', 'The block is incomplete or damaged. Copy the whole block again.');
   const [, , dealRef, runPart, stepPart, payloadB64, chkPart] = parts;
   const deal = normaliseDealRef(dealRef);
-  if (!deal.ok || deal.value !== dealRef) throw new BlindmatchError('malformed', 'The block has an invalid deal reference.');
+  if (!deal.ok || deal.value !== dealRef) throw new MatchError('malformed', 'The block has an invalid deal reference.');
   const run = /^run=([0-9a-f]{16})$/.exec(runPart);
-  if (!run) throw new BlindmatchError('malformed', 'The block has an invalid run number.');
+  if (!run) throw new MatchError('malformed', 'The block has an invalid run number.');
   const st = /^step=([1-4])\/4$/.exec(stepPart);
-  if (!st) throw new BlindmatchError('malformed', 'The block has an invalid step number.');
+  if (!st) throw new MatchError('malformed', 'The block has an invalid step number.');
   const chk = /^chk=([0-9a-f]{8})$/.exec(chkPart);
-  if (!chk) throw new BlindmatchError('malformed', 'The block has an invalid check code.');
+  if (!chk) throw new MatchError('malformed', 'The block has an invalid check code.');
   const body = parts.slice(0, 6).join('|');
   const expected = toHex(await sha256(utf8(body))).slice(0, 8);
   if (expected !== chk[1]) {
-    throw new BlindmatchError('checksum', 'The block was damaged in copying (check code mismatch). Copy the whole block again.');
+    throw new MatchError('checksum', 'The block was damaged in copying (check code mismatch). Copy the whole block again.');
   }
   const step = Number(st[1]);
   const payload = fromBase64Url(payloadB64);
   if (payload.length !== STEP_PAYLOAD_BYTES[step]) {
-    throw new BlindmatchError('malformed', `Step ${step} should carry ${STEP_PAYLOAD_BYTES[step]} bytes but this carries ${payload.length}.`);
+    throw new MatchError('malformed', `Step ${step} should carry ${STEP_PAYLOAD_BYTES[step]} bytes but this carries ${payload.length}.`);
   }
   return { dealRef, runId: run[1], step, payload };
 }
@@ -503,7 +609,7 @@ function safeStorage(storage) {
   try {
     const s = storage || (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null);
     if (!s) return null;
-    const probe = '__blindmatch_probe__';
+    const probe = '__dealcleared_probe__';
     s.setItem(probe, '1');
     s.removeItem(probe);
     return s;
@@ -556,24 +662,24 @@ class RunLedger {
       storageAvailable: this.available,
     };
   }
-  /** Throw BlindmatchError if a new run of this deal is not allowed now. Records nothing. */
+  /** Throw MatchError if a new run of this deal is not allowed now. Records nothing. */
   assertAllowed(dealRef, { retryAgreed = false } = {}) {
     const st = this.status(dealRef);
     if (st.refused) {
-      throw new BlindmatchError(
+      throw new MatchError(
         'limit',
         `Deal ${dealRef} has already been checked ${st.runs} times in this browser. The limit is ${MAX_RUNS_PER_DEAL} (one check and one agreed retry).`
       );
     }
     if (st.needsRetryConsent && !retryAgreed) {
-      throw new BlindmatchError(
+      throw new MatchError(
         'retry-consent',
         `Deal ${dealRef} has already been checked once. A second (final) run needs both parties to agree to a retry.`
       );
     }
     return st;
   }
-  /** Check the policy and, if allowed, record a new run. Throws BlindmatchError if refused. */
+  /** Check the policy and, if allowed, record a new run. Throws MatchError if refused. */
   begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
     const st = this.assertAllowed(dealRef, { retryAgreed });
     const all = this._read();
@@ -608,10 +714,10 @@ class Session {
    * @param {() => object} o.createComparator returns a fresh Themis SecureComparator
    */
   constructor({ role, dealRef, canonicalSecret, createComparator }) {
-    if (role !== 'initiator' && role !== 'responder') throw new BlindmatchError('role', 'Unknown role.');
+    if (role !== 'initiator' && role !== 'responder') throw new MatchError('role', 'Unknown role.');
     const d = normaliseDealRef(dealRef);
-    if (!d.ok || d.value !== dealRef) throw new BlindmatchError('deal', 'Invalid deal reference.');
-    if (typeof canonicalSecret !== 'string' || !canonicalSecret) throw new BlindmatchError('secret', 'Missing secret.');
+    if (!d.ok || d.value !== dealRef) throw new MatchError('deal', 'Invalid deal reference.');
+    if (typeof canonicalSecret !== 'string' || !canonicalSecret) throw new MatchError('secret', 'Missing secret.');
     this.role = role;
     this.dealRef = dealRef;
     this.runId = null;
@@ -624,8 +730,8 @@ class Session {
   }
 
   async start() {
-    if (this.role !== 'initiator') throw new BlindmatchError('role', 'Only the side that starts can create the first block.');
-    if (this.state !== 'new') throw new BlindmatchError('state', 'This run has already started.');
+    if (this.role !== 'initiator') throw new MatchError('role', 'Only the side that starts can create the first block.');
+    if (this.state !== 'new') throw new MatchError('state', 'This run has already started.');
     this.runId = toHex(randomBytes(RUN_ID_BYTES));
     const payload = this._guard(() => this.comparator.begin());
     this.state = 'waiting';
@@ -636,30 +742,30 @@ class Session {
 
   /**
    * Fully check an incoming block against this run without touching the comparator.
-   * Returns the decoded message, or throws BlindmatchError (the user can paste again).
+   * Returns the decoded message, or throws MatchError (the user can paste again).
    */
   async check(text) {
-    if (this.state === 'done') throw new BlindmatchError('state', 'This run is finished.');
-    if (this.state === 'failed') throw new BlindmatchError('state', 'This run has failed. Start a new run if both of you agree.');
-    if (this.role === 'initiator' && this.state === 'new') throw new BlindmatchError('state', 'Start the run first.');
+    if (this.state === 'done') throw new MatchError('state', 'This run is finished.');
+    if (this.state === 'failed') throw new MatchError('state', 'This run has failed. Start a new run if both of you agree.');
+    if (this.role === 'initiator' && this.state === 'new') throw new MatchError('state', 'Start the run first.');
     const msg = await decodeMessage(text);
     if (msg.dealRef !== this.dealRef) {
-      throw new BlindmatchError('wrong-deal', `This block is for deal ${msg.dealRef}, but you are checking deal ${this.dealRef}.`);
+      throw new MatchError('wrong-deal', `This block is for deal ${msg.dealRef}, but you are checking deal ${this.dealRef}.`);
     }
     if (this.role === 'initiator' && msg.step === 1 && msg.runId !== this.runId) {
-      throw new BlindmatchError(
+      throw new MatchError(
         'both-started',
         'This is the first block of a different run: it looks as if you both chose "I start". Agree in the chat who starts, then both press "Start over".'
       );
     }
     if (STEP_SENDER[msg.step] === this.role) {
-      throw new BlindmatchError('own-message', `That is your own block (step ${msg.step}). Paste the block the other side sent you.`);
+      throw new MatchError('own-message', `That is your own block (step ${msg.step}). Paste the block the other side sent you.`);
     }
     if (msg.step !== this.expectStep) {
-      throw new BlindmatchError('order', `Out of order: expected step ${this.expectStep}, but this is step ${msg.step}.`);
+      throw new MatchError('order', `Out of order: expected step ${this.expectStep}, but this is step ${msg.step}.`);
     }
     if (this.runId !== null && msg.runId !== this.runId) {
-      throw new BlindmatchError('wrong-run', 'This block belongs to a different run of this deal. Paste the block from the current run.');
+      throw new MatchError('wrong-run', 'This block belongs to a different run of this deal. Paste the block from the current run.');
     }
     return msg;
   }
@@ -671,7 +777,7 @@ class Session {
    */
   async checkCode() {
     if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
-    const h = toHex(await sha256(lengthPrefixed(['blindmatch-check-code-v1'].concat(this.transcript))));
+    const h = toHex(await sha256(lengthPrefixed(['dealcleared-match-check-code-v1'].concat(this.transcript))));
     return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
   }
 
@@ -686,7 +792,7 @@ class Session {
     if (nextStep <= TOTAL_STEPS) {
       if (!(reply instanceof Uint8Array) || reply.length !== STEP_PAYLOAD_BYTES[nextStep]) {
         this._fail();
-        throw new BlindmatchError('protocol', 'Secure Comparator produced an unexpected reply. The run has been stopped.');
+        throw new MatchError('protocol', 'Secure Comparator produced an unexpected reply. The run has been stopped.');
       }
       outgoing = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: nextStep, payload: reply });
       this.transcript.push(outgoing);
@@ -702,7 +808,7 @@ class Session {
       return fn();
     } catch (e) {
       this._fail();
-      throw new BlindmatchError('protocol', 'Secure Comparator rejected the block, so this run has been stopped. No result was produced.');
+      throw new MatchError('protocol', 'Secure Comparator rejected the block, so this run has been stopped. No result was produced.');
     }
   }
 
@@ -713,7 +819,7 @@ class Session {
       equal = this.comparator.compareEqual();
     } catch (e) {
       this._fail();
-      throw new BlindmatchError('protocol', 'The comparison did not complete. No result was produced.');
+      throw new MatchError('protocol', 'The comparison did not complete. No result was produced.');
     }
     this.result = equal === true ? 'same' : 'different';
     this.state = 'done';
@@ -749,7 +855,7 @@ module.exports = {
   STEP_PAYLOAD_BYTES,
   STEP_SENDER,
   DEFAULT_SCHEMA,
-  BlindmatchError,
+  MatchError,
   toHex,
   fromHex,
   toBase64Url,
@@ -758,6 +864,8 @@ module.exports = {
   lengthPrefixed,
   normaliseDealRef,
   normaliseDomain,
+  punycodeDecodeLabel,
+  displayDomain,
   domainSecret,
   describeSecret,
   parseSchema,

@@ -7,7 +7,7 @@
  * their SHA-256 against the pinned value. Nothing is fetched.
  */
 
-const { sha256, toHex, BlindmatchError } = require('./core.js');
+const { sha256, toHex, MatchError } = require('./core.js');
 
 const THEMIS_VERSION = '0.15.0';
 const THEMIS_WASM_SHA256 = '74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988';
@@ -22,7 +22,7 @@ async function loadThemis(wasmBytes) {
   if (loaded) return loaded;
   const digest = toHex(await sha256(wasmBytes));
   if (digest !== THEMIS_WASM_SHA256) {
-    throw new BlindmatchError('themis-hash', `The Themis WebAssembly does not match the pinned SHA-256 (got ${digest}). Refusing to run.`);
+    throw new MatchError('themis-hash', `The Themis WebAssembly does not match the pinned SHA-256 (got ${digest}). Refusing to run.`);
   }
   const factory = require('../vendor/wasm-themis-0.15.0/libthemis.js');
   const context = require('../vendor/wasm-themis-0.15.0/context.js').default;
@@ -32,10 +32,10 @@ async function loadThemis(wasmBytes) {
       wasmBinary: wasmBytes,
       // Never used, because wasmBinary is provided. Returns a non-URL so that any unexpected
       // attempt to load a file would fail rather than reach a server.
-      locateFile: () => 'blindmatch-offline:no-external-files',
+      locateFile: () => 'dealcleared-match-offline:no-external-files',
       print: () => {},
       printErr: () => {},
-      onAbort: (what) => reject(new BlindmatchError('themis-abort', 'Themis failed to start: ' + what)),
+      onAbort: (what) => reject(new MatchError('themis-abort', 'Themis failed to start: ' + what)),
     }).then(resolve, reject);
   });
   context.libthemis = lib;

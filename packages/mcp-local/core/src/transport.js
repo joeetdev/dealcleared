@@ -1,0 +1,132 @@
+'use strict';
+/**
+ * Transport: how the comparison blocks travel between the two parties.
+ *
+ * This is the single extension point in DealCleared Match. The default, and the only transport in this
+ * repository, is ManualTransport: the page shows a block for the user to copy into any chat, and
+ * waits for the user to paste the reply. Nothing is sent anywhere by the page itself.
+ *
+ * A transport only moves opaque blocks. It never sees the secret, the opening or the nonce, and it
+ * cannot change the result: every block is checked by the Session (src/core.js) and by Themis
+ * Secure Comparator, whichever transport carried it.
+ *
+ * Interface (all methods required):
+ *
+ *   id: string                      short identifier, e.g. "manual"
+ *   label: string                   shown to the user
+ *   send(block, info): Promise<void>
+ *       Deliver one outgoing block. info = { dealRef, step, totalSteps }.
+ *   receive(info): Promise<string>
+ *       Resolve with the next incoming block text. info = { dealRef, expectStep, totalSteps }.
+ *       May be called again after reportError() if the block was rejected.
+ *   reportError(message, info): void
+ *       Tell the transport the last received block was rejected, and why.
+ *   close(): void
+ *       Stop waiting and release resources (the run finished, failed or was abandoned).
+ *
+ * Note for any other transport: this page's Content-Security-Policy sets connect-src 'none', so a
+ * networked transport cannot run inside this file as published. It would have to be a separate
+ * build with its own policy, published and verified separately.
+ */
+
+/**
+ * Copy-paste transport. The UI supplies the DOM-specific parts:
+ *   show(block, info)      display an outgoing block for the user to copy
+ *   ask(info)              Promise<string> resolving with the text the user pastes
+ *   error(message, info)   display why a pasted block was rejected
+ *   clear()                tidy up when closed
+ */
+class ManualTransport {
+  constructor({ show, ask, error, clear }) {
+    this.id = 'manual';
+    this.label = 'Copy and paste (any chat)';
+    this._show = show;
+    this._ask = ask;
+    this._error = error;
+    this._clear = clear || (() => {});
+    this._closed = false;
+  }
+  async send(block, info) {
+    if (this._closed) throw new Error('transport closed');
+    this._show(block, info);
+  }
+  async receive(info) {
+    if (this._closed) throw new Error('transport closed');
+    return this._ask(info);
+  }
+  reportError(message, info) {
+    if (!this._closed) this._error(message, info);
+  }
+  close() {
+    this._closed = true;
+    this._clear();
+  }
+}
+
+/** Check that an object implements the Transport interface. */
+function assertTransport(t) {
+  const ok =
+    t &&
+    typeof t.id === 'string' &&
+    typeof t.label === 'string' &&
+    typeof t.send === 'function' &&
+    typeof t.receive === 'function' &&
+    typeof t.reportError === 'function' &&
+    typeof t.close === 'function';
+  if (!ok) throw new TypeError('Not a valid DealCleared Match transport.');
+  return t;
+}
+
+/**
+ * Drive one run over a transport until it produces a result or fails.
+ *
+ * @param {import('./core.js').Session} session
+ * @param {object} transport
+ * @param {object} hooks
+ *   beforeFirstIncoming(msgText): Promise<void>  called once, when the first valid incoming block
+ *        arrives and before it reaches the comparator (used to count the run). May throw to stop.
+ *   onProgress(event): void  { type: 'sent'|'received', step }
+ * @returns {Promise<'same'|'different'>}
+ */
+async function runOverTransport(session, transport, hooks = {}) {
+  const core = require('./core.js');
+  assertTransport(transport);
+  const total = core.TOTAL_STEPS;
+  const progress = hooks.onProgress || (() => {});
+  try {
+    if (session.role === 'initiator') {
+      const first = await session.start();
+      await transport.send(first, { dealRef: session.dealRef, step: 1, totalSteps: total });
+      progress({ type: 'sent', step: 1 });
+    }
+    let firstIncoming = true;
+    for (;;) {
+      const expectStep = session.expectStep;
+      const text = await transport.receive({ dealRef: session.dealRef, expectStep, totalSteps: total });
+      let r;
+      try {
+        if (firstIncoming && hooks.beforeFirstIncoming) {
+          // Check the block fully before the run is counted, so a mistaken paste costs nothing.
+          await session.check(text);
+          await hooks.beforeFirstIncoming(text);
+        }
+        r = await session.receive(text);
+        firstIncoming = false;
+      } catch (e) {
+        if (session.state === 'failed' || !(e instanceof core.MatchError) || e.code === 'limit' || e.code === 'retry-consent' || e.code === 'both-started') throw e;
+        transport.reportError(e.message, { dealRef: session.dealRef, expectStep, totalSteps: total });
+        continue;
+      }
+      progress({ type: 'received', step: expectStep });
+      if (r.outgoing) {
+        await transport.send(r.outgoing, { dealRef: session.dealRef, step: expectStep + 1, totalSteps: total });
+        progress({ type: 'sent', step: expectStep + 1 });
+      }
+      if (r.result) return r.result;
+    }
+  } finally {
+    transport.close();
+  }
+}
+
+module.exports = { ManualTransport, assertTransport, runOverTransport };

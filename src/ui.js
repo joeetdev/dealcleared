@@ -187,13 +187,16 @@ function start(doc, win) {
       if (!b.ok) return setError('entry-error', 'Second entry: ' + b.error);
       if (a.value !== b.value) return setError('entry-error', 'The two entries do not match. Please type the domain carefully in both boxes.');
       state.canonical = core.domainSecret(a.value);
-      state.readback = a.value;
+      state.readback = core.displayDomain(a);
       const notes = [];
       if (a.dropped) {
         notes.push(`We ignored "${a.dropped}". Only the domain is compared, so two buyers on the same shared website or platform would count as the Same.`);
       }
       if (a.international) {
-        notes.push(`Your entry contains international characters and was converted to the standard form shown above. Make sure the other side enters exactly the same characters.`);
+        notes.push(
+          `This is an international domain name. It is shown as ${a.unicode} and compared in its standard form, ${a.value}. ` +
+            'Letters from other alphabets can look identical (for example Latin "a" and Cyrillic "а"), so if in doubt, confirm the xn-- form with the other side.'
+        );
       }
       state.readbackNote = notes.join(' ');
     } else {
@@ -230,7 +233,7 @@ function start(doc, win) {
 
   $('my-commit-copy').addEventListener('click', (e) => copyFrom('my-commit', e.currentTarget));
   $('opening-download').addEventListener('click', () => {
-    download(`blindmatch-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(state.commitment));
+    download(`dealcleared-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(state.commitment));
   });
 
   $('seal-next').addEventListener('click', () => {
@@ -409,7 +412,7 @@ function start(doc, win) {
 
   $('record-download').addEventListener('click', () => {
     const lines = [
-      'BLINDMATCH-RECORD-V1',
+      'DEALCLEARED-RECORD-V1',
       `deal: ${state.dealRef}`,
       `run: ${state.session ? state.session.runId : ''}`,
       `role: ${state.role}`,
@@ -418,10 +421,10 @@ function start(doc, win) {
       `my fingerprint: ${state.commitment.line}`,
       `their fingerprint: ${state.theirCommitment}`,
       `finished: ${state.finishedAt.toISOString()}`,
-      `tool: blindmatch ${core.TOOL_VERSION}, wasm-themis ${THEMIS_VERSION}, wasm sha256 ${themis.wasmSha256}`,
+      `tool: DealCleared Match ${core.TOOL_VERSION}, wasm-themis ${THEMIS_VERSION}, wasm sha256 ${themis.wasmSha256}`,
       '',
     ];
-    download(`blindmatch-record-${fileSafe(state.dealRef)}.txt`, lines.join('\n'));
+    download(`dealcleared-record-${fileSafe(state.dealRef)}.txt`, lines.join('\n'));
   });
 
   $('out-copy').addEventListener('click', (e) => copyFrom('out-block', e.currentTarget));

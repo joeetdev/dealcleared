@@ -3,18 +3,44 @@
 **Find out whether you and another party hold the same secret, without either of you revealing it.**
 
 Two people each have a secret, for example the website of the buyer they are each talking to. They
-want to know one thing only: *is it the same buyer?* DealCleared Match answers **Same** or **Different**,
-and nothing else. There is no server and no third party. It is a single web page that runs on your
-own computer, works offline, and you pass short blocks of text to each other over any chat app or
-email.
+want to know one thing only: *is it the same buyer?* DealCleared Match answers **Same** or
+**Different**, and nothing else. There is no server and no third party. It is a single web page that
+runs on your own computer, works offline, and you pass short blocks of text to each other over any
+chat app or email.
 
-Release file: `index.html`, SHA-256:
+Website: <https://dealcleared.com>. Maintained by Ellul Solutions.
 
-```
-80925ee9444484904f66b22e597ca94d169e3139d4b525cdbd40c5b20150235b
-```
+## Release files
 
-(also in [`SHA256SUMS`](SHA256SUMS); see [Check you have the published version](#check-you-have-the-published-version)).
+There are two release files. They are the same page with the same code; only the look differs
+(see [Themes](#themes)). Use either.
+
+| File | Look | SHA-256 |
+|---|---|---|
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `2a7fbd542a039456a24307d0e2fd2a34933b556ca7604c40ad5913658330f3dd` |
+| `dealcleared-match-ellul.html` | Ellul Solutions | `7c15d3867f2554cc1b9cf99ac26d29577bab192b820f0761ec32170a9b47c0c4` |
+
+Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
+
+## How to use it safely
+
+1. **Download** the release file you want from this repository.
+2. **Check its SHA-256** against `SHA256SUMS` (both parties should do this):
+   - **Windows:** `certutil -hashfile dealcleared-match.html SHA256`
+   - **macOS:** `shasum -a 256 dealcleared-match.html`
+   - **Linux:** `sha256sum dealcleared-match.html` (or `sha256sum -c SHA256SUMS` with both files
+     in the same folder)
+
+   The result must match exactly.
+3. **Open it offline.** Double-click the file. It opens from your own disk and works with no internet
+   connection.
+
+**Hosted copy.** <https://dealcleared.com/match> serves the identical `dealcleared-match.html`. You
+can check it the same way: save it with `curl -o dealcleared-match.html https://dealcleared.com/match`
+and compare its SHA-256 with `SHA256SUMS`. (A browser's "Save page as" may change the file, so use a
+download tool.) A hosted copy is only as trustworthy as whoever hosts it, and it could be changed
+between your check and your next visit. For the strongest assurance, use a checked file from your own
+disk.
 
 ---
 
@@ -30,8 +56,8 @@ Release file: `index.html`, SHA-256:
    codes to each other. If they match, nobody changed or redirected the blocks on the way.
 
 The comparison is done by **Themis Secure Comparator**, an established, open-source cryptographic
-tool from Cossack Labs (Apache-2.0). DealCleared Match does not invent any cryptography of its own. It
-adds the page, the checks on what you type, the sealed fingerprints and the message labelling.
+tool from Cossack Labs (Apache-2.0). DealCleared Match does not invent any cryptography of its own.
+It adds the page, the checks on what you type, the sealed fingerprints and the message labelling.
 
 ## What it reveals
 
@@ -52,7 +78,7 @@ Please read this section. These limits apply to *any* yes/no check of this kind,
 DealCleared Match.
 
 - **The other side could enter a guess instead of their real buyer.** For example, they could type
-  a buyer they suspect you have, to test whether you do. DealCleared Match cannot know what someone
+  a buyer they suspect you have, to test whether you do. The page cannot know what someone
   *should* have typed. What it does:
   - **Every check needs you, live.** Nobody can test guesses on their own or offline. Each guess
     needs a full check with you taking part, and you can see each one happen.
@@ -62,14 +88,14 @@ DealCleared Match.
     what that fingerprint was sealed over. Someone who entered a guess must either show it or
     refuse to open their fingerprint. (A fingerprint shows what was sealed. It cannot prove that a
     modified copy of the page compared the same thing, which is one more reason for both sides to
-    use the published file.)
+    use a checked release file.)
 - **The run limit is a reminder, not a lock.** The page counts checks per deal reference in your own
   browser, warns before a second run, and refuses a third. But someone could use another browser or
   clear their data. The real protection is that every check needs the other side to take part
   live. If someone asks for repeated checks, you can simply say no.
 - **The other side sees the result a moment before you do**, if they did not start the check. They
   could stop before sending the last block. Agree in the chat that you will both share what you see.
-- **You need to know who you are talking to.** DealCleared Match trusts the chat to connect you to the
+- **You need to know who you are talking to.** The page trusts the chat to connect you to the
   right person.
 - **Someone who can change messages in your chat** could spoil a check. They could make it fail,
   make one side see Different, or even make both of you see Different when your entries are the
@@ -81,11 +107,13 @@ DealCleared Match.
 - **Only the domain is compared.** `example.com/shop-a` and `example.com/shop-b` both count as
   `example.com`. If buyers might share a website or platform domain (a marketplace, a social
   network, a webmail provider), a domain check cannot tell them apart. The page shows what it
-  ignored. Email addresses are refused.
-- **International domain names** (with accents or non-Latin letters) are converted to a standard
-  form. A few rare characters (such as `ß` or the Greek final `ς`) have been converted differently by
-  older browsers. If your domain has such characters, use current browsers on both sides, or agree
-  to type the `xn--` form the page shows.
+  ignored. Anything containing `@` (an email address) is refused.
+- **International domain names** (with accents or non-Latin letters) are compared in their standard
+  `xn--` form. The page shows both forms, for example `bücher.example (xn--bcher-kva.example)`,
+  because letters from different alphabets can look identical. Invalid `xn--` names are refused. A
+  few rare characters (such as `ß` or the Greek final `ς`) have been converted differently by older
+  browsers. If your domain has such characters, use current browsers on both sides, or agree to type
+  the `xn--` form the page shows.
 - **Simple entries are easier to guess.** A choice from a short list (see "fields" below) has fewer
   possibilities than a website address. The one-check limit matters more there.
 
@@ -98,18 +126,18 @@ DealCleared Match.
 
 ## Step by step
 
-1. **Open the page.** Either open the hosted copy, or (best) download `index.html`, check its SHA-256
-   (below), and double-click it. It works with no internet connection.
+1. **Open the page.** Download a release file, check its SHA-256 (see
+   [How to use it safely](#how-to-use-it-safely)), and double-click it.
 2. **The deal.** Enter the deal reference, choose who starts, and choose what you are comparing.
 3. **Your entry.**
    - *Website domain:* type it twice. The two must match. Capitals, `https://`, `www.`, and anything
      after the first `/` are ignored, so `https://www.Example.com/about` counts as `example.com`.
      Only the domain is compared, and the page tells you what it ignored. International names are
-     converted to their standard form automatically.
+     shown in both their Unicode and their `xn--` form.
    - *Choices from a list:* pick from each drop-down.
    - The page reads it back: "You are checking: example.com". Tick to confirm, then **Seal it**.
 4. **Sealed fingerprints.**
-   - Copy your fingerprint (it starts `BLINDMATCH-COMMIT-V1|`) and post it in the chat.
+   - Copy your fingerprint (it starts `DEALCLEARED-COMMIT-V1|`) and post it in the chat.
    - **Download your opening** and keep it somewhere private. Only share it if you later need to
      prove what you entered.
    - Paste the other side's fingerprint from the chat.
@@ -133,48 +161,67 @@ deal is refused.
 **Verify a fingerprint.** At the bottom of the page, "Verify a sealed fingerprint" checks an
 opening against a posted fingerprint.
 
-## Check you have the published version
+## Browsers
 
-The release file is `index.html`. Its SHA-256 is published at the top of this page and in
-`SHA256SUMS`. To check your copy:
+The page needs a browser with WebAssembly, Web Crypto (`crypto.subtle`) and Content-Security-Policy
+support, which every current mainstream browser has. What has actually been tested:
 
-- **Windows:** `certutil -hashfile index.html SHA256`
-- **macOS:** `shasum -a 256 index.html`
-- **Linux:** `sha256sum index.html`
+- **Automated:** the end-to-end test (`test/browser/e2e.js`) runs in **Chromium** through Playwright,
+  on a desktop-sized and a phone-sized window, for both release files.
+- **Not tested here:** Firefox, Safari/WebKit, Edge, and real phones and tablets. The browser test
+  is written to run in Firefox and WebKit through Playwright too, but those browser engines were not
+  installed where it was last run, so they are untested. If you rely on one of them, run the browser
+  test there (see below) or do a trial check with a colleague first.
+- In a private window the page cannot remember earlier checks, so the run limit is not tracked
+  there (the page says so).
 
-The result must match exactly. Both parties should check. A hosted copy is only as trustworthy as
-whoever hosts it, so for the strongest assurance download the file, check it, and open it from your
-own disk.
+## Themes
+
+The two release files differ only in their *theme layer*: colour tokens, radius, shadow, font, and
+the logo shown at the top. The page's markup, script and behaviour are identical, and a test checks
+this byte for byte.
+
+- `dealcleared-match.html`: the neutral DealCleared look, with light and dark colour schemes and the
+  system font. It contains no third-party branding.
+- `dealcleared-match-ellul.html`: the Ellul Solutions look, light scheme only, using the Source Sans 3
+  font (Adobe, SIL Open Font License 1.1), which is vendored from the official release and embedded
+  in the file, never loaded from a server.
+
+Both meet WCAG 2.1 AA colour contrast (checked by a test for every colour pair the page uses) and
+are laid out for phones and desktops.
 
 ## How to verify it yourself
 
 You do not need to take our word for any of this.
 
-1. **Read the code.** Everything that is ours is in `src/`, and it is short:
+1. **Read the code.** Everything that is ours is in `src/`, and it is short. Start with
+   [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
    - `src/core.js`: checking and normalising entries, sealed fingerprints, block format, run limit,
      and the comparison steps;
    - `src/themis.js`: loads Themis without any network access;
    - `src/transport.js`: how blocks get between you (copy and paste);
    - `src/ui.js`, `src/page.html`, `src/style.css`: the page;
-   - `scripts/build.js`: puts it all into the single `index.html`.
-2. **Check the cryptography library.** `vendor/wasm-themis-0.15.0/` holds wasm-themis **0.15.0**,
-   copied unchanged from the official npm package. [`vendor/README.md`](vendor/README.md) gives the
-   download address, the package checksum and the commands to compare every file yourself. The
-   WebAssembly file's SHA-256 is
+   - `src/themes/`: the two theme layers;
+   - `scripts/build.js`: puts it all into the release files.
+2. **Check the third-party files.** `vendor/wasm-themis-0.15.0/` holds wasm-themis **0.15.0**,
+   copied unchanged from the official npm package, and `vendor/source-sans-3.052R/` holds the
+   Source Sans 3 font and its licence, copied unchanged from Adobe's official release.
+   [`vendor/README.md`](vendor/README.md) gives the download addresses, checksums and the commands
+   to compare every file yourself. The WebAssembly file's SHA-256 is
    `74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988`. The page checks this itself
    before running it, and says so at the top.
 3. **Run it offline.** Disconnect from the internet and open the file. It works. The page also
    carries a strict Content-Security-Policy (`default-src 'none'; connect-src 'none'`), so the
    browser itself blocks any attempt by the page to connect anywhere. In your browser's developer
    tools, the Network tab shows only the page itself being opened.
-4. **Run the tests.** You need [Node.js](https://nodejs.org) 20 or later and nothing else (there are
-   no third-party packages):
+4. **Run the tests.** You need [Node.js](https://nodejs.org) 20 or later and nothing else (the tests
+   use no third-party packages):
 
    ```sh
    node test/run.js
    ```
 
-   It should end with `ALL 80 TESTS PASSED`. The runner checks that each test file ran the expected
+   It should end with `ALL 88 TESTS PASSED`. The runner checks that each test file ran the expected
    number of tests, not just that nothing crashed. The tests cover:
    - same entries give Same, different give Different, across spelling variants;
    - different deal references never match;
@@ -184,28 +231,22 @@ You do not need to take our word for any of this.
      codes when both sides finish;
    - a go-between running two separate checks is exposed by the check codes;
    - the run limit;
-   - no network use: our code contains no network calls, the page's security policy blocks them,
-     and the script from the released `index.html` is run (its core and Themis parts; the user
-     interface needs a browser) with every network function replaced by a trap that records any
-     call. There must be none.
+   - the two release files differ only in the theme layer, the neutral one never mentions the
+     other theme's brand, and every colour pair meets WCAG AA;
+   - no network use: our code contains no network calls, the pages' security policy blocks them,
+     and the script from each release file is run (its core and Themis parts; the user interface
+     needs a browser) with every network function replaced by a trap that records any call. There
+     must be none.
 
-   With [Playwright](https://playwright.dev) installed, `node test/browser/e2e.js` also plays a full
-   check through the real page in Chromium, as two people. It confirms matching check codes, no
-   network requests and no security-policy violations.
-5. **Rebuild it.** `node scripts/build.js --check` rebuilds `index.html` from the sources and confirms
-   it is byte-for-byte identical to the published file. `node scripts/build.js` writes it, plus
-   `SHA256SUMS`. The build uses no timestamps and no downloads, so the same sources always give the
-   same file.
-
-## Hosting
-
-`index.html` is self-contained. It works:
-
-- **as a downloaded file**, opened straight from your disk (`file://`). It is written for current
-  versions of Chrome, Edge, Firefox and Safari (16 or later). The automated browser test runs in
-  Chromium. In a private window the page cannot remember earlier checks;
-- **as a hosted page** at https://dealcleared.com/match, which serves the identical file. Check it
-  the same way: download it and compare its SHA-256 with the one above.
+   With [Playwright](https://playwright.dev) installed, `node test/browser/e2e.js` also plays full
+   checks through the real pages as two people, and checks the layout at phone and desktop sizes.
+   It confirms matching check codes, no network requests and no security-policy violations. It
+   exits with an error if Playwright is missing, unless you set `DCM_E2E_SKIP=1` to skip it on
+   purpose. Set `DCM_BROWSERS=chromium,firefox,webkit` to choose browser engines.
+5. **Rebuild it.** `node scripts/build.js --check` rebuilds both release files from the sources and
+   confirms they are byte-for-byte identical to the published files. `node scripts/build.js` writes
+   them, plus `SHA256SUMS`. The build uses no timestamps and no downloads, so the same sources always
+   give the same files.
 
 ## Technical summary (for reviewers)
 
@@ -213,36 +254,59 @@ You do not need to take our word for any of this.
   the Socialist Millionaire Protocol over Ed25519. Four messages: the side that starts sends steps
   1 and 3; the other side sends 2 and 4. Message sizes are fixed (192, 352, 256 and 96 bytes) and
   checked exactly.
-- **Compared value:** `LP("blindmatch-secret-v1") ‖ LP(deal reference) ‖ LP(canonical entry)`, where
-  `LP(x)` is a 4-byte big-endian length followed by the UTF-8 bytes of `x`. Binding the deal reference
-  means the same entry under different deal references never compares as Same.
-- **Canonical entry:** `domain:<normalised domain>`, or
+- **Compared value:** `LP("dealcleared-match-secret-v1") ‖ LP(deal reference) ‖ LP(canonical entry)`,
+  where `LP(x)` is a 4-byte big-endian length followed by the UTF-8 bytes of `x`. Binding the deal
+  reference means the same entry under different deal references never compares as Same.
+- **Canonical entry:** `domain:<normalised ASCII domain>`, or
   `fields:<schema id>@<version>#<schema fingerprint>;<field>=<value>;…` in schema order.
-- **Sealed fingerprint:** `SHA-256(LP("blindmatch-commit-v1") ‖ LP(deal) ‖ LP(canonical entry) ‖ LP(nonce))`
-  with a fresh 32-byte random nonce. Posted as `BLINDMATCH-COMMIT-V1|<deal>|<64 hex>`.
-- **Blocks:** `BLINDMATCH|v1|<deal>|run=<16 hex>|step=<n>/4|<base64url>|chk=<8 hex>`. `chk` is a
+- **Sealed fingerprint:**
+  `SHA-256(LP("dealcleared-match-commit-v1") ‖ LP(deal) ‖ LP(canonical entry) ‖ LP(nonce))` with a
+  fresh 32-byte random nonce. Posted as `DEALCLEARED-COMMIT-V1|<deal>|<64 hex>`.
+- **Blocks:** `DEALCLEARED|v1|<deal>|run=<16 hex>|step=<n>/4|<base64url>|chk=<8 hex>`. `chk` is a
   truncated SHA-256 that catches copy-paste damage. It is not a security feature: Secure Comparator
   protects the content. The run number is chosen by the side that starts and binds the four blocks
   together. Whitespace is ignored, so line-wrapping in chat is harmless.
 - **Check code:** the first 12 hex characters of
-  `SHA-256(LP("blindmatch-check-code-v1") ‖ LP(block 1) ‖ … ‖ LP(block 4))`, over the blocks as sent
-  and received (whitespace removed).
+  `SHA-256(LP("dealcleared-match-check-code-v1") ‖ LP(block 1) ‖ … ‖ LP(block 4))`, over the blocks
+  as sent and received (whitespace removed).
 - **Run counting:** a run counts when the first valid block arrives from the other side, so a
   mistaken paste or an unanswered start does not use up a check.
 - **Storage:** only deal references and times of runs are kept, in the browser's `localStorage`.
   Entries, openings and nonces are never stored by the page.
 
-See [`SECURITY.md`](SECURITY.md) for the threat model.
+See [`SECURITY.md`](SECURITY.md) for the threat model, [`docs/API.md`](docs/API.md) for the core
+API, and [`docs/SECURITY-REVIEW.md`](docs/SECURITY-REVIEW.md) for the independent reviews and how
+their findings were closed.
+
+## Using it from an AI assistant (local MCP server)
+
+[`packages/mcp-local`](packages/mcp-local) is a small MCP server that runs on your own machine and
+lets an AI assistant run a match for you, using the same core code. Your entry stays on your
+machine, but it is visible to your own AI assistant. Read its README before using it. The public
+`dealcleared.com/mcp` never runs a match.
 
 ## Extension point
 
 There is one deliberate extension point: the **transport** (`src/transport.js`), which moves blocks
-between the two sides. The only transport here, and the default, is manual copy and paste. Any other
-transport only ever carries the same opaque blocks, so it cannot see entries or change results.
-Because this page's security policy forbids network connections, a networked transport would have
-to be a separate build with its own policy, published and verified separately.
+between the two sides. The default in the page is manual copy and paste; the MCP server uses the
+same interface to hand blocks to the assistant. Any transport only ever carries the same opaque
+blocks, so it cannot see entries or change results. Because the page's security policy forbids
+network connections, a networked transport would have to be a separate build with its own policy,
+published and verified separately.
+
+## Development
+
+The tests and the build need nothing but Node.js. Type checking and linting are development-only
+tools, pinned in `package-lock.json`, and are never part of a release file:
+
+```sh
+npm ci              # installs the pinned development tools only
+npm run typecheck   # tsc --noEmit over the JSDoc types
+npm run lint        # ESLint, zero warnings allowed
+```
 
 ## Licence
 
-Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Themis is © Cossack Labs Limited,
-also Apache-2.0.
+Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Themis is © Cossack Labs
+Limited, also Apache-2.0. Source Sans 3 is © Adobe, under the SIL Open Font License 1.1
+(`vendor/source-sans-3.052R/OFL.txt`).

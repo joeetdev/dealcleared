@@ -16,7 +16,7 @@ function themis() {
 }
 
 /** Run a full four-step check between two in-memory parties. Returns both results. */
-async function runPair({ dealA = 'SFT-001', dealB = dealA, secretA, secretB, tamper } = {}) {
+async function runPair({ dealA = 'DEAL-001', dealB = dealA, secretA, secretB, tamper } = {}) {
   const t = await themis();
   const A = new core.Session({ role: 'initiator', dealRef: dealA, canonicalSecret: secretA, createComparator: t.createComparator });
   const B = new core.Session({ role: 'responder', dealRef: dealB, canonicalSecret: secretB, createComparator: t.createComparator });

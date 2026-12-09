@@ -1,0 +1,886 @@
+'use strict';
+/**
+ * DealCleared Match core: everything except the user interface and the Themis loader.
+ *
+ * Pure logic, no DOM, no network. Runs unchanged in browsers and in Node (>= 20).
+ * Uses only standard platform APIs: TextEncoder, URL (for IDN to punycode),
+ * crypto.getRandomValues and crypto.subtle.digest (SHA-256).
+ *
+ * The cryptographic comparison itself is done by Themis Secure Comparator, which is
+ * passed in by the caller (see src/themis.js). This file never implements cryptography;
+ * it only frames the input and the messages.
+ */
+
+const TOOL_VERSION = '1.1.0';
+const PROTOCOL = 'DEALCLEARED';
+const PROTOCOL_VERSION = 'v1';
+const SECRET_DOMAIN = 'dealcleared-match-secret-v1';
+const COMMIT_DOMAIN = 'dealcleared-match-commit-v1';
+const COMMIT_PREFIX = 'DEALCLEARED-COMMIT-V1';
+const OPENING_HEADER = 'DEALCLEARED-OPENING-V1';
+const NONCE_BYTES = 32;
+const RUN_ID_BYTES = 8;
+const TOTAL_STEPS = 4;
+const MAX_RUNS_PER_DEAL = 2;
+const LEDGER_KEY = 'dealcleared-match.runs.v1';
+
+/**
+ * Exact payload sizes (bytes) of the four Secure Comparator messages produced by the pinned
+ * wasm-themis 0.15.0. Anything else is rejected before it reaches Themis.
+ */
+const STEP_PAYLOAD_BYTES = Object.freeze({ 1: 192, 2: 352, 3: 256, 4: 96 });
+
+/** Who sends which step. The initiator sends 1 and 3, the responder sends 2 and 4. */
+const STEP_SENDER = Object.freeze({ 1: 'initiator', 2: 'responder', 3: 'initiator', 4: 'responder' });
+
+class MatchError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'MatchError';
+    this.code = code;
+  }
+}
+
+/* ------------------------------------------------------------------ bytes */
+
+const utf8 = (s) => new TextEncoder().encode(s);
+
+function concatBytes(parts) {
+  let len = 0;
+  for (const p of parts) len += p.length;
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+/** Unambiguous framing: each field is a 4-byte big-endian length followed by its bytes. */
+function lengthPrefixed(fields) {
+  const parts = [];
+  for (const f of fields) {
+    const bytes = typeof f === 'string' ? utf8(f) : f;
+    const len = new Uint8Array(4);
+    new DataView(len.buffer).setUint32(0, bytes.length, false);
+    parts.push(len, bytes);
+  }
+  return concatBytes(parts);
+}
+
+function toHex(bytes) {
+  let s = '';
+  for (const b of bytes) s += b.toString(16).padStart(2, '0');
+  return s;
+}
+
+function fromHex(hex) {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
+    throw new MatchError('bad-hex', 'Expected lowercase hexadecimal.');
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function toBase64Url(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(s) {
+  if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) {
+    throw new MatchError('bad-base64', 'The message contains characters that do not belong in it.');
+  }
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  // Reject non-canonical encodings so a given payload has exactly one valid text form.
+  if (toBase64Url(out) !== s) {
+    throw new MatchError('bad-base64', 'The message is not encoded correctly.');
+  }
+  return out;
+}
+
+function randomBytes(n) {
+  const out = new Uint8Array(n);
+  globalThis.crypto.getRandomValues(out);
+  return out;
+}
+
+async function sha256(bytes) {
+  if (!globalThis.crypto || !globalThis.crypto.subtle) {
+    throw new MatchError(
+      'no-webcrypto',
+      'This browser does not provide SHA-256 (Web Crypto). Open the page over https or as a local file in a current browser.'
+    );
+  }
+  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+}
+
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+/* ------------------------------------------------------------- deal ref */
+
+const DEAL_REF_RE = /^[A-Z0-9](?:[A-Z0-9_-]{0,62}[A-Z0-9])?$/;
+
+/**
+ * Deal reference: trimmed and upper-cased. Letters, digits, '-' and '_' only, 1 to 64 characters,
+ * starting and ending with a letter or digit. (No spaces, so it survives copy-paste intact.)
+ */
+function normaliseDealRef(input) {
+  const v = String(input == null ? '' : input).trim().toUpperCase();
+  if (!v) return { ok: false, error: 'Enter the deal reference you both agreed, for example DEAL-001.' };
+  if (!DEAL_REF_RE.test(v)) {
+    return {
+      ok: false,
+      error: 'A deal reference may use only letters, digits, "-" and "_" (no spaces), up to 64 characters.',
+    };
+  }
+  return { ok: true, value: v };
+}
+
+/* --------------------------------------------------------------- domain */
+
+const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+
+/**
+ * Decode one punycode label (RFC 3492), without its "xn--" prefix. Returns null if it is not
+ * valid punycode. Used only to show the user the Unicode form of an international name and to
+ * refuse invalid "xn--" labels; the compared value is always the ASCII (xn--) form.
+ * @param {string} input
+ * @returns {string|null}
+ */
+function punycodeDecodeLabel(input) {
+  const BASE = 36;
+  const T_MIN = 1;
+  const T_MAX = 26;
+  const SKEW = 38;
+  const DAMP = 700;
+  const MAXINT = 0x7fffffff;
+  /** @type {(delta: number, numPoints: number, first: boolean) => number} */
+  const adapt = (delta, numPoints, first) => {
+    delta = first ? Math.floor(delta / DAMP) : delta >> 1;
+    delta += Math.floor(delta / numPoints);
+    let k = 0;
+    while (delta > ((BASE - T_MIN) * T_MAX) >> 1) {
+      delta = Math.floor(delta / (BASE - T_MIN));
+      k += BASE;
+    }
+    return k + Math.floor(((BASE - T_MIN + 1) * delta) / (delta + SKEW));
+  };
+  /** @type {(c: number) => number} */
+  const digitOf = (c) => {
+    if (c >= 0x30 && c <= 0x39) return c - 22; // 0-9 -> 26-35
+    if (c >= 0x41 && c <= 0x5a) return c - 0x41; // A-Z -> 0-25
+    if (c >= 0x61 && c <= 0x7a) return c - 0x61; // a-z -> 0-25
+    return BASE;
+  };
+  if (typeof input !== 'string' || input.length === 0 || input.length > 59) return null;
+  /** @type {number[]} */
+  const output = [];
+  const b = input.lastIndexOf('-');
+  for (let j = 0; j < Math.max(b, 0); j++) {
+    const c = input.charCodeAt(j);
+    if (c >= 0x80) return null;
+    output.push(c);
+  }
+  let n = 128;
+  let i = 0;
+  let bias = 72;
+  for (let idx = b > 0 ? b + 1 : 0; idx < input.length; ) {
+    const oldi = i;
+    let w = 1;
+    for (let k = BASE; ; k += BASE) {
+      if (idx >= input.length) return null;
+      const digit = digitOf(input.charCodeAt(idx++));
+      if (digit >= BASE) return null;
+      if (digit > Math.floor((MAXINT - i) / w)) return null;
+      i += digit * w;
+      const t = k <= bias ? T_MIN : k >= bias + T_MAX ? T_MAX : k - bias;
+      if (digit < t) break;
+      if (w > Math.floor(MAXINT / (BASE - t))) return null;
+      w *= BASE - t;
+    }
+    const len = output.length + 1;
+    bias = adapt(i - oldi, len, oldi === 0);
+    if (Math.floor(i / len) > MAXINT - n) return null;
+    n += Math.floor(i / len);
+    i %= len;
+    if (n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return null;
+    output.splice(i, 0, n);
+    i++;
+  }
+  return String.fromCodePoint(...output);
+}
+
+/**
+ * @typedef {{ok: true, value: string, dropped: string, international: boolean, unicode: string}} DomainOk
+ * @typedef {{ok: false, error: string}} Failure
+ */
+
+/**
+ * Deterministic domain normalisation.
+ *  1. Unicode NFC, trim, lower-case.
+ *  2. Remove a scheme ("https://", "http://", any "xyz://") or a leading "//".
+ *  3. Remove everything from the first "/", "?" or "#" (path, query, fragment, trailing slash).
+ *  4. Refuse anything containing "@". Remove any ":port".
+ *  5. Remove trailing dots.
+ *  6. Convert international names to punycode (IDNA, via the standard URL parser).
+ *  7. Remove one leading "www.".
+ *  8. Check it looks like a domain: at least two labels, each 1-63 of a-z, 0-9, "-" (not at the
+ *     ends), total length at most 253, last label alphabetic or punycode.
+ *  9. Every "xn--" label must be valid punycode that decodes to non-ASCII text, and the decoded
+ *     name must convert back to exactly the same ASCII form. Otherwise the entry is refused.
+ *
+ * The result carries both forms: `value` (ASCII, what is compared) and `unicode` (for display).
+ * @param {unknown} input
+ * @returns {DomainOk|Failure}
+ */
+function normaliseDomain(input) {
+  const original = String(input == null ? '' : input).normalize('NFC').trim();
+  let s = original.toLowerCase();
+  if (!s) return { ok: false, error: 'Enter a website domain, for example example.com.' };
+  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^\/\//, '');
+  const cut = s.search(/[/?#\\]/);
+  // What was dropped after the host (path, query, fragment). Shown in the read-back, because two
+  // different buyers on one shared platform (e.g. example.com/shop-a and example.com/shop-b)
+  // have the same domain.
+  const dropped = cut === -1 ? '' : original.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/^\/\//, '').slice(cut);
+  if (cut !== -1) s = s.slice(0, cut);
+  if (s.includes('@')) {
+    return {
+      ok: false,
+      error: 'That contains "@", like an email address. Enter the website domain only (for example example.com). Note that many different people share an email domain.',
+    };
+  }
+  s = s.replace(/:\d*$/, '');
+  s = s.replace(/\.+$/, '');
+  if (/[^\x21-\x7e]/.test(s)) {
+    if (/\s/.test(s)) return { ok: false, error: 'A domain cannot contain spaces.' };
+    let host;
+    try {
+      // The URL parser is used purely as a standard IDNA (UTS #46) converter. Nothing is fetched.
+      host = new URL('http://' + s + '/').hostname;
+    } catch (e) {
+      return { ok: false, error: 'That does not look like a valid international domain name.' };
+    }
+    s = host.toLowerCase().replace(/\.+$/, '');
+  }
+  if (s.startsWith('www.')) s = s.slice(4);
+  if (s.length > 253) return { ok: false, error: 'That domain is too long.' };
+  const labels = s.split('.');
+  if (labels.length < 2) {
+    return { ok: false, error: 'A domain needs at least one dot, for example example.com.' };
+  }
+  for (const l of labels) {
+    if (!LABEL_RE.test(l)) {
+      return {
+        ok: false,
+        error: 'That does not look like a domain. Use letters, digits and hyphens, separated by dots, for example example.com.',
+      };
+    }
+  }
+  if (!TLD_RE.test(labels[labels.length - 1])) {
+    return { ok: false, error: 'The last part of the domain (for example ".com") does not look right.' };
+  }
+  const invalidIdn = { ok: /** @type {const} */ (false), error: 'That domain contains an invalid international (xn--) part.' };
+  const unicodeLabels = [];
+  let international = false;
+  for (const l of labels) {
+    if (!l.startsWith('xn--')) {
+      unicodeLabels.push(l);
+      continue;
+    }
+    international = true;
+    const decoded = punycodeDecodeLabel(l.slice(4));
+    if (decoded === null || !/[^\x00-\x7f]/.test(decoded)) return invalidIdn;
+    unicodeLabels.push(decoded);
+  }
+  const unicode = unicodeLabels.join('.');
+  if (international) {
+    // The Unicode form must convert back to exactly the ASCII form we compare.
+    let back = null;
+    try {
+      back = new URL('http://' + unicode + '/').hostname;
+    } catch (e) {
+      back = null;
+    }
+    if (back !== s) return invalidIdn;
+  }
+  return { ok: true, value: s, dropped, international, unicode };
+}
+
+/**
+ * Text to show for a normalised domain: the Unicode form, and the xn-- form if it differs.
+ * @param {{value: string, unicode: string}} d
+ * @returns {string}
+ */
+function displayDomain(d) {
+  return d.unicode && d.unicode !== d.value ? `${d.unicode} (${d.value})` : d.value;
+}
+
+/* --------------------------------------------------------------- fields */
+
+/**
+ * Example schema for "fields" mode, using invented values only. Both parties must use the same
+ * schema; its fingerprint is shown so they can confirm that in chat, and it is bound into the
+ * compared value, so different schemas can never produce "Same".
+ */
+const DEFAULT_SCHEMA = Object.freeze({
+  id: 'example-buyer-profile',
+  version: 1,
+  title: 'Example buyer profile',
+  fields: [
+    { id: 'region', label: 'Region', options: ['north', 'south', 'east', 'west'] },
+    { id: 'sector', label: 'Sector', options: ['retail', 'travel', 'finance', 'health', 'media'] },
+    { id: 'size', label: 'Company size', options: ['1-49', '50-249', '250-999', '1000+'] },
+  ],
+});
+
+const SCHEMA_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
+const FIELD_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
+const OPTION_RE = /^[A-Za-z0-9_.+-](?:[A-Za-z0-9 _.+-]{0,62}[A-Za-z0-9_.+-])?$/;
+
+/** Validate a schema (object or JSON text) and return a normalised, frozen copy. */
+function parseSchema(input) {
+  let obj = input;
+  if (typeof input === 'string') {
+    try {
+      obj = JSON.parse(input);
+    } catch (e) {
+      throw new MatchError('bad-schema', 'The schema is not valid JSON.');
+    }
+  }
+  const fail = (m) => {
+    throw new MatchError('bad-schema', m);
+  };
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) fail('The schema must be a JSON object.');
+  if (typeof obj.id !== 'string' || !SCHEMA_ID_RE.test(obj.id)) {
+    fail('Schema "id" must be lower-case letters, digits, "-" or "_".');
+  }
+  if (!Number.isInteger(obj.version) || obj.version < 1 || obj.version > 1e6) {
+    fail('Schema "version" must be a whole number from 1.');
+  }
+  if (!Array.isArray(obj.fields) || obj.fields.length < 1 || obj.fields.length > 20) {
+    fail('Schema "fields" must list between 1 and 20 fields.');
+  }
+  const seen = new Set();
+  const fields = obj.fields.map((f, i) => {
+    if (!f || typeof f !== 'object') fail(`Field ${i + 1} must be an object.`);
+    if (typeof f.id !== 'string' || !FIELD_ID_RE.test(f.id)) {
+      fail(`Field ${i + 1} needs an "id" of lower-case letters, digits, "-" or "_".`);
+    }
+    if (seen.has(f.id)) fail(`Field id "${f.id}" is used twice.`);
+    seen.add(f.id);
+    const label = f.label == null ? f.id : String(f.label);
+    if (label.length > 80) fail(`Field "${f.id}" has a label longer than 80 characters.`);
+    if (!Array.isArray(f.options) || f.options.length < 2 || f.options.length > 500) {
+      fail(`Field "${f.id}" must have between 2 and 500 options.`);
+    }
+    const optSeen = new Set();
+    const options = f.options.map((o) => {
+      if (typeof o !== 'string' || !OPTION_RE.test(o)) {
+        fail(`Field "${f.id}" has an option that is not plain letters, digits, spaces or "_.+-".`);
+      }
+      if (optSeen.has(o)) fail(`Field "${f.id}" lists option "${o}" twice.`);
+      optSeen.add(o);
+      return o;
+    });
+    return Object.freeze({ id: f.id, label, options: Object.freeze(options) });
+  });
+  const title = obj.title == null ? obj.id : String(obj.title).slice(0, 120);
+  return Object.freeze({ id: obj.id, version: obj.version, title, fields: Object.freeze(fields) });
+}
+
+/** Canonical JSON of the parts of a schema that affect matching (not titles or labels). */
+function schemaCanonical(schema) {
+  return JSON.stringify({
+    id: schema.id,
+    version: schema.version,
+    fields: schema.fields.map((f) => ({ id: f.id, options: f.options })),
+  });
+}
+
+/** Short fingerprint (first 16 hex characters of SHA-256) so both sides can check they agree. */
+async function schemaFingerprint(schema) {
+  return toHex(await sha256(utf8('dealcleared-match-schema-v1\n' + schemaCanonical(schema)))).slice(0, 16);
+}
+
+/**
+ * Canonical form of a fields entry:
+ *   fields:<schema id>@<version>#<schema fingerprint>;<field id>=<value>;...
+ * Fields always appear in schema order. Every value must be one of the schema's options.
+ */
+async function normaliseFields(schemaInput, values) {
+  const schema = parseSchema(schemaInput);
+  const parts = [];
+  const readback = [];
+  for (const f of schema.fields) {
+    const v = values ? values[f.id] : undefined;
+    if (v == null || v === '') return { ok: false, error: `Choose a value for "${f.label}".` };
+    if (!f.options.includes(v)) return { ok: false, error: `"${v}" is not an option for "${f.label}".` };
+    parts.push(`${f.id}=${v}`);
+    readback.push(`${f.label}: ${v}`);
+  }
+  const fp = await schemaFingerprint(schema);
+  return {
+    ok: true,
+    value: `fields:${schema.id}@${schema.version}#${fp};${parts.join(';')}`,
+    readback: readback.join(', '),
+    fingerprint: fp,
+  };
+}
+
+/** Canonical secret string for a domain entry. */
+function domainSecret(normalisedDomain) {
+  return 'domain:' + normalisedDomain;
+}
+
+/** Human-readable read-back of a canonical secret string. */
+function describeSecret(canonical) {
+  if (canonical.startsWith('domain:')) {
+    const d = normaliseDomain(canonical.slice(7));
+    return d.ok && d.value === canonical.slice(7) ? displayDomain(d) : canonical.slice(7);
+  }
+  if (canonical.startsWith('fields:')) return canonical.slice(canonical.indexOf(';') + 1).split(';').join(', ');
+  return canonical;
+}
+
+/**
+ * The exact bytes handed to Secure Comparator. The deal reference is bound in, so the same
+ * secret under two different deal references never compares as equal.
+ */
+function comparedSecretBytes(dealRef, canonicalSecret) {
+  return lengthPrefixed([SECRET_DOMAIN, dealRef, canonicalSecret]);
+}
+
+/* ---------------------------------------------------------- commitments */
+
+/**
+ * Sealed fingerprint (commitment):
+ *   SHA-256( LP("dealcleared-match-commit-v1") || LP(deal ref) || LP(canonical secret) || LP(nonce) )
+ * where LP(x) is a 4-byte big-endian length followed by x, and nonce is 32 random bytes.
+ */
+async function computeCommitment(dealRef, canonicalSecret, nonce) {
+  if (!(nonce instanceof Uint8Array) || nonce.length !== NONCE_BYTES) {
+    throw new MatchError('bad-nonce', 'The nonce must be exactly 32 bytes.');
+  }
+  return toHex(await sha256(lengthPrefixed([COMMIT_DOMAIN, dealRef, canonicalSecret, nonce])));
+}
+
+function formatCommitment(dealRef, commitmentHex) {
+  return `${COMMIT_PREFIX}|${dealRef}|${commitmentHex}`;
+}
+
+/** Parse a posted fingerprint line, e.g. "DEALCLEARED-COMMIT-V1|DEAL-001|<64 hex>". */
+function parseCommitment(text) {
+  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  const m = /^DEALCLEARED-COMMIT-V1\|([^|]+)\|([0-9a-fA-F]{64})$/.exec(t);
+  if (!m) {
+    throw new MatchError(
+      'bad-commitment',
+      'That is not a sealed fingerprint. It should look like DEALCLEARED-COMMIT-V1|DEAL-001|followed by 64 characters.'
+    );
+  }
+  const deal = normaliseDealRef(m[1]);
+  if (!deal.ok || deal.value !== m[1]) throw new MatchError('bad-commitment', 'The fingerprint has an invalid deal reference.');
+  return { dealRef: m[1], commitment: m[2].toLowerCase() };
+}
+
+/** Create a commitment with a fresh 32-byte nonce. */
+async function createCommitment(dealRef, canonicalSecret) {
+  const nonce = randomBytes(NONCE_BYTES);
+  const commitment = await computeCommitment(dealRef, canonicalSecret, nonce);
+  return { dealRef, canonicalSecret, nonceHex: toHex(nonce), commitment, line: formatCommitment(dealRef, commitment) };
+}
+
+/** The private "opening" a user keeps; revealing it later proves what they entered. */
+function formatOpening(c) {
+  return [
+    OPENING_HEADER,
+    `deal: ${c.dealRef}`,
+    `secret: ${c.canonicalSecret}`,
+    `nonce: ${c.nonceHex}`,
+    `commitment: ${c.commitment}`,
+    '',
+  ].join('\n');
+}
+
+function parseOpening(text) {
+  const lines = String(text == null ? '' : text)
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  const bad = () => {
+    throw new MatchError('bad-opening', 'That is not a DealCleared Match opening. It should start with DEALCLEARED-OPENING-V1.');
+  };
+  if (lines[0] !== OPENING_HEADER) bad();
+  const kv = {};
+  for (const l of lines.slice(1)) {
+    const i = l.indexOf(':');
+    if (i < 1) bad();
+    const k = l.slice(0, i).trim();
+    if (k in kv) bad();
+    kv[k] = l.slice(i + 1).trim();
+  }
+  for (const k of ['deal', 'secret', 'nonce']) if (!(k in kv)) bad();
+  if (!/^[0-9a-f]{64}$/.test(kv.nonce)) throw new MatchError('bad-opening', 'The nonce in the opening must be 64 hexadecimal characters.');
+  return { dealRef: kv.deal, canonicalSecret: kv.secret, nonceHex: kv.nonce, commitment: kv.commitment || null };
+}
+
+/**
+ * Verify an opening against a posted fingerprint line.
+ * Returns { valid, reason, dealRef, secret }.
+ */
+async function verifyOpening(commitmentLine, openingText) {
+  const c = parseCommitment(commitmentLine);
+  const o = parseOpening(openingText);
+  if (o.dealRef !== c.dealRef) return { valid: false, reason: 'The deal references do not match.' };
+  const recomputed = await computeCommitment(o.dealRef, o.canonicalSecret, fromHex(o.nonceHex));
+  if (!bytesEqual(fromHex(recomputed), fromHex(c.commitment))) {
+    return { valid: false, reason: 'The opening does not match this fingerprint.' };
+  }
+  return { valid: true, reason: 'The opening matches the fingerprint.', dealRef: o.dealRef, secret: o.canonicalSecret };
+}
+
+/* ------------------------------------------------------------- messages */
+
+/**
+ * Wire format of one copy-paste block (one line):
+ *   DEALCLEARED|v1|<deal ref>|run=<16 hex>|step=<n>/4|<base64url payload>|chk=<8 hex>
+ * chk is the first 8 hex characters of SHA-256 of everything before "|chk=". It catches
+ * copy-paste damage; it is not a security feature (Secure Comparator protects the content).
+ * All whitespace is ignored when reading, so line-wrapping by a chat app does no harm.
+ */
+async function encodeMessage({ dealRef, runId, step, payload }) {
+  const body = `${PROTOCOL}|${PROTOCOL_VERSION}|${dealRef}|run=${runId}|step=${step}/${TOTAL_STEPS}|${toBase64Url(payload)}`;
+  const chk = toHex(await sha256(utf8(body))).slice(0, 8);
+  return `${body}|chk=${chk}`;
+}
+
+async function decodeMessage(text) {
+  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
+  const parts = t.split('|');
+  if (parts[0] !== PROTOCOL) {
+    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. It should start with DEALCLEARED|v1|.');
+  }
+  if (parts[1] !== PROTOCOL_VERSION) {
+    throw new MatchError('version', `This block uses protocol "${parts[1]}". This page only understands ${PROTOCOL_VERSION}.`);
+  }
+  if (parts.length !== 7) throw new MatchError('malformed', 'The block is incomplete or damaged. Copy the whole block again.');
+  const [, , dealRef, runPart, stepPart, payloadB64, chkPart] = parts;
+  const deal = normaliseDealRef(dealRef);
+  if (!deal.ok || deal.value !== dealRef) throw new MatchError('malformed', 'The block has an invalid deal reference.');
+  const run = /^run=([0-9a-f]{16})$/.exec(runPart);
+  if (!run) throw new MatchError('malformed', 'The block has an invalid run number.');
+  const st = /^step=([1-4])\/4$/.exec(stepPart);
+  if (!st) throw new MatchError('malformed', 'The block has an invalid step number.');
+  const chk = /^chk=([0-9a-f]{8})$/.exec(chkPart);
+  if (!chk) throw new MatchError('malformed', 'The block has an invalid check code.');
+  const body = parts.slice(0, 6).join('|');
+  const expected = toHex(await sha256(utf8(body))).slice(0, 8);
+  if (expected !== chk[1]) {
+    throw new MatchError('checksum', 'The block was damaged in copying (check code mismatch). Copy the whole block again.');
+  }
+  const step = Number(st[1]);
+  const payload = fromBase64Url(payloadB64);
+  if (payload.length !== STEP_PAYLOAD_BYTES[step]) {
+    throw new MatchError('malformed', `Step ${step} should carry ${STEP_PAYLOAD_BYTES[step]} bytes but this carries ${payload.length}.`);
+  }
+  return { dealRef, runId: run[1], step, payload };
+}
+
+/* ------------------------------------------------------------ run limit */
+
+function safeStorage(storage) {
+  if (storage === null) return null;
+  try {
+    const s = storage || (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null);
+    if (!s) return null;
+    const probe = '__dealcleared_probe__';
+    s.setItem(probe, '1');
+    s.removeItem(probe);
+    return s;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Policy aid: at most one run per deal reference in this browser, plus one retry that both
+ * parties have agreed. Never more than MAX_RUNS_PER_DEAL in total. Only deal references and
+ * times are stored; never a secret.
+ *
+ * This is not the security boundary. The real protection is that every run needs the other
+ * party to take part live.
+ */
+class RunLedger {
+  constructor(storage) {
+    this.storage = safeStorage(storage);
+  }
+  get available() {
+    return this.storage !== null;
+  }
+  _read() {
+    if (!this.storage) return {};
+    try {
+      const v = JSON.parse(this.storage.getItem(LEDGER_KEY) || '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch (e) {
+      return {};
+    }
+  }
+  _write(obj) {
+    if (!this.storage) return;
+    this.storage.setItem(LEDGER_KEY, JSON.stringify(obj));
+  }
+  runs(dealRef) {
+    const e = this._read()[dealRef];
+    return e && Number.isInteger(e.count) && e.count > 0 ? e.count : 0;
+  }
+  /** { runs, max, allowed, needsRetryConsent, refused, storageAvailable } */
+  status(dealRef) {
+    const runs = this.runs(dealRef);
+    return {
+      runs,
+      max: MAX_RUNS_PER_DEAL,
+      allowed: runs < MAX_RUNS_PER_DEAL,
+      needsRetryConsent: runs === 1,
+      refused: runs >= MAX_RUNS_PER_DEAL,
+      storageAvailable: this.available,
+    };
+  }
+  /** Throw MatchError if a new run of this deal is not allowed now. Records nothing. */
+  assertAllowed(dealRef, { retryAgreed = false } = {}) {
+    const st = this.status(dealRef);
+    if (st.refused) {
+      throw new MatchError(
+        'limit',
+        `Deal ${dealRef} has already been checked ${st.runs} times in this browser. The limit is ${MAX_RUNS_PER_DEAL} (one check and one agreed retry).`
+      );
+    }
+    if (st.needsRetryConsent && !retryAgreed) {
+      throw new MatchError(
+        'retry-consent',
+        `Deal ${dealRef} has already been checked once. A second (final) run needs both parties to agree to a retry.`
+      );
+    }
+    return st;
+  }
+  /** Check the policy and, if allowed, record a new run. Throws MatchError if refused. */
+  begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
+    const st = this.assertAllowed(dealRef, { retryAgreed });
+    const all = this._read();
+    const prev = all[dealRef] && Array.isArray(all[dealRef].at) ? all[dealRef].at : [];
+    all[dealRef] = { count: st.runs + 1, at: prev.concat([now.toISOString()]).slice(-MAX_RUNS_PER_DEAL) };
+    this._write(all);
+    return this.status(dealRef);
+  }
+}
+
+/* -------------------------------------------------------------- session */
+
+/**
+ * One comparison run between two parties, driving a Themis Secure Comparator.
+ *
+ *   initiator: start()          -> block 1
+ *   responder: receive(block 1) -> block 2
+ *   initiator: receive(block 2) -> block 3
+ *   responder: receive(block 3) -> block 4, result
+ *   initiator: receive(block 4) -> result
+ *
+ * Blocks that are malformed, for another deal or run, out of order, or our own are rejected
+ * without touching the comparator, so the user can paste again. If Secure Comparator itself
+ * rejects a block, the run is over and fails closed (never "Same").
+ */
+class Session {
+  /**
+   * @param {object} o
+   * @param {'initiator'|'responder'} o.role
+   * @param {string} o.dealRef        normalised deal reference
+   * @param {string} o.canonicalSecret canonical secret string
+   * @param {() => object} o.createComparator returns a fresh Themis SecureComparator
+   */
+  constructor({ role, dealRef, canonicalSecret, createComparator }) {
+    if (role !== 'initiator' && role !== 'responder') throw new MatchError('role', 'Unknown role.');
+    const d = normaliseDealRef(dealRef);
+    if (!d.ok || d.value !== dealRef) throw new MatchError('deal', 'Invalid deal reference.');
+    if (typeof canonicalSecret !== 'string' || !canonicalSecret) throw new MatchError('secret', 'Missing secret.');
+    this.role = role;
+    this.dealRef = dealRef;
+    this.runId = null;
+    this.state = 'new'; // new | waiting | done | failed
+    this.expectStep = role === 'initiator' ? 2 : 1;
+    this.result = null; // 'same' | 'different'
+    this.transcript = []; // the four blocks, in order, without whitespace
+    this.comparator = createComparator();
+    this.comparator.append(comparedSecretBytes(dealRef, canonicalSecret));
+  }
+
+  async start() {
+    if (this.role !== 'initiator') throw new MatchError('role', 'Only the side that starts can create the first block.');
+    if (this.state !== 'new') throw new MatchError('state', 'This run has already started.');
+    this.runId = toHex(randomBytes(RUN_ID_BYTES));
+    const payload = this._guard(() => this.comparator.begin());
+    this.state = 'waiting';
+    const block = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: 1, payload });
+    this.transcript.push(block);
+    return block;
+  }
+
+  /**
+   * Fully check an incoming block against this run without touching the comparator.
+   * Returns the decoded message, or throws MatchError (the user can paste again).
+   */
+  async check(text) {
+    if (this.state === 'done') throw new MatchError('state', 'This run is finished.');
+    if (this.state === 'failed') throw new MatchError('state', 'This run has failed. Start a new run if both of you agree.');
+    if (this.role === 'initiator' && this.state === 'new') throw new MatchError('state', 'Start the run first.');
+    const msg = await decodeMessage(text);
+    if (msg.dealRef !== this.dealRef) {
+      throw new MatchError('wrong-deal', `This block is for deal ${msg.dealRef}, but you are checking deal ${this.dealRef}.`);
+    }
+    if (this.role === 'initiator' && msg.step === 1 && msg.runId !== this.runId) {
+      throw new MatchError(
+        'both-started',
+        'This is the first block of a different run: it looks as if you both chose "I start". Agree in the chat who starts, then both press "Start over".'
+      );
+    }
+    if (STEP_SENDER[msg.step] === this.role) {
+      throw new MatchError('own-message', `That is your own block (step ${msg.step}). Paste the block the other side sent you.`);
+    }
+    if (msg.step !== this.expectStep) {
+      throw new MatchError('order', `Out of order: expected step ${this.expectStep}, but this is step ${msg.step}.`);
+    }
+    if (this.runId !== null && msg.runId !== this.runId) {
+      throw new MatchError('wrong-run', 'This block belongs to a different run of this deal. Paste the block from the current run.');
+    }
+    return msg;
+  }
+
+  /**
+   * Check code: a short hash of all four blocks exactly as this side sent and received them.
+   * Both sides read it out to each other. If anyone changed, replaced or relayed blocks through
+   * a second run, the two codes differ. Available once the run is done.
+   */
+  async checkCode() {
+    if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
+    const h = toHex(await sha256(lengthPrefixed(['dealcleared-match-check-code-v1'].concat(this.transcript))));
+    return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
+  }
+
+  /** Returns { outgoing: string|null, result: 'same'|'different'|null }. */
+  async receive(text) {
+    const msg = await this.check(text);
+    if (this.runId === null) this.runId = msg.runId;
+    this.transcript.push(String(text).replace(/\s+/g, ''));
+    const reply = this._guard(() => this.comparator.proceed(msg.payload));
+    let outgoing = null;
+    const nextStep = msg.step + 1;
+    if (nextStep <= TOTAL_STEPS) {
+      if (!(reply instanceof Uint8Array) || reply.length !== STEP_PAYLOAD_BYTES[nextStep]) {
+        this._fail();
+        throw new MatchError('protocol', 'Secure Comparator produced an unexpected reply. The run has been stopped.');
+      }
+      outgoing = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: nextStep, payload: reply });
+      this.transcript.push(outgoing);
+      this.expectStep = nextStep + 1;
+    }
+    if (nextStep >= TOTAL_STEPS) this._finish();
+    if (this.state === 'waiting' || this.state === 'new') this.state = 'waiting';
+    return { outgoing, result: this.result };
+  }
+
+  _guard(fn) {
+    try {
+      return fn();
+    } catch (e) {
+      this._fail();
+      throw new MatchError('protocol', 'Secure Comparator rejected the block, so this run has been stopped. No result was produced.');
+    }
+  }
+
+  _finish() {
+    let equal;
+    try {
+      if (!this.comparator.complete()) throw new Error('not complete');
+      equal = this.comparator.compareEqual();
+    } catch (e) {
+      this._fail();
+      throw new MatchError('protocol', 'The comparison did not complete. No result was produced.');
+    }
+    this.result = equal === true ? 'same' : 'different';
+    this.state = 'done';
+    this._destroy();
+  }
+
+  _fail() {
+    this.state = 'failed';
+    this.result = null;
+    this._destroy();
+  }
+
+  _destroy() {
+    if (this.comparator) {
+      try {
+        this.comparator.destroy();
+      } catch (e) {
+        /* ignore */
+      }
+      this.comparator = null;
+    }
+  }
+}
+
+module.exports = {
+  TOOL_VERSION,
+  PROTOCOL,
+  PROTOCOL_VERSION,
+  NONCE_BYTES,
+  TOTAL_STEPS,
+  MAX_RUNS_PER_DEAL,
+  LEDGER_KEY,
+  STEP_PAYLOAD_BYTES,
+  STEP_SENDER,
+  DEFAULT_SCHEMA,
+  MatchError,
+  toHex,
+  fromHex,
+  toBase64Url,
+  fromBase64Url,
+  sha256,
+  lengthPrefixed,
+  normaliseDealRef,
+  normaliseDomain,
+  punycodeDecodeLabel,
+  displayDomain,
+  domainSecret,
+  describeSecret,
+  parseSchema,
+  schemaFingerprint,
+  normaliseFields,
+  comparedSecretBytes,
+  computeCommitment,
+  createCommitment,
+  formatCommitment,
+  parseCommitment,
+  formatOpening,
+  parseOpening,
+  verifyOpening,
+  encodeMessage,
+  decodeMessage,
+  RunLedger,
+  Session,
+};

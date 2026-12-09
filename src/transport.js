@@ -2,7 +2,7 @@
 /**
  * Transport: how the comparison blocks travel between the two parties.
  *
- * This is the single extension point in blindmatch. The default, and the only transport in this
+ * This is the single extension point in DealCleared Match. The default, and the only transport in this
  * repository, is ManualTransport: the page shows a block for the user to copy into any chat, and
  * waits for the user to paste the reply. Nothing is sent anywhere by the page itself.
  *
@@ -73,7 +73,7 @@ function assertTransport(t) {
     typeof t.receive === 'function' &&
     typeof t.reportError === 'function' &&
     typeof t.close === 'function';
-  if (!ok) throw new TypeError('Not a valid blindmatch transport.');
+  if (!ok) throw new TypeError('Not a valid DealCleared Match transport.');
   return t;
 }
 
@@ -113,7 +113,7 @@ async function runOverTransport(session, transport, hooks = {}) {
         r = await session.receive(text);
         firstIncoming = false;
       } catch (e) {
-        if (session.state === 'failed' || !(e instanceof core.BlindmatchError) || e.code === 'limit' || e.code === 'retry-consent' || e.code === 'both-started') throw e;
+        if (session.state === 'failed' || !(e instanceof core.MatchError) || e.code === 'limit' || e.code === 'retry-consent' || e.code === 'both-started') throw e;
         transport.reportError(e.message, { dealRef: session.dealRef, expectStep, totalSteps: total });
         continue;
       }
