@@ -5,17 +5,24 @@
  * browser. Run with: npm run test:browser
  *
  * For each browser engine, opens the released pages from disk (file://) as two parties and plays
- * full checks through the user interface, one message at a time, by every sharing route: the
- * message box, Copy and Paste from clipboard, Share (and its absence), Email (the mailto: contents),
- * a link (with the fragment taken out of the address bar), a QR code (decoded by an independent
- * decoder), and a file (opened and dropped). It asserts:
+ * full checks through the user interface. Every way of sending and of receiving a message is played
+ * as a whole check, twice: in a desktop window 1280px wide with a mouse, and in a phone window 390px
+ * wide with touch. The routes: Copy and Paste (the button, the box, and a paste anywhere on the
+ * page), the system share sheet (and its absence), Email (the mailto: contents of all four messages),
+ * a share link (a new tab, the address bar of the open check, and pasted as text), a QR code (decoded
+ * by an independent decoder, read back by the page from a picture, and read by the page from a
+ * camera), and a file (opened and dropped). It asserts:
  *   - the expected result (Same / Different) and matching check codes on both sides;
+ *   - the step shown ("Step n of 4") at every turn, worked out by the page from what came in;
  *   - zero network requests other than loading the page itself, on every route;
  *   - zero Content-Security-Policy violations and zero page errors;
  *   - the run limit allows one try again and refuses a third run; both-started is resolved;
+ *   - hostile, damaged, foreign, replayed and out-of-order input is refused in plain words and
+ *     never changes the page; a link never destroys a check that is in progress;
  *   - "Cancel" leaves no entry in the page or its storage;
- *   - both themes lay out without horizontal scrolling at phone (390px) and desktop (1280px) width,
- *     a full check works with taps on a phone profile, and every control has an accessible name.
+ *   - both themes lay out without horizontal scrolling at 390px and 1280px, every control has an
+ *     accessible name, a whole check can be done by keyboard, and the colours measured in the page
+ *     meet WCAG AA in every theme and colour scheme.
  *
  * Environment:
  *   DCM_BROWSERS=chromium,firefox,webkit  engines to run (default: all three). Every engine listed is
@@ -24,6 +31,7 @@
  *                                         or a missing required browser is a failure (exit 1).
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const assert = require('assert');
 
@@ -40,36 +48,57 @@ try {
   process.exit(1);
 }
 const jsQR = require('jsqr');
+const core = require('../../src/core.js');
+const { encodeQr } = require('../../src/qr.js');
+const { themis } = require('../helpers.js');
 
 const ROOT = path.resolve(__dirname, '../..');
 const NEUTRAL = 'dealcleared-match.html';
 const ELLUL = 'dealcleared-match-ellul.html';
 const url = (f) => 'file://' + path.join(ROOT, f);
+const LINK_BASE = 'https://dealcleared.com/match#m=';
 
 const explicit = process.env.DCM_BROWSERS ? process.env.DCM_BROWSERS.split(',').map((s) => s.trim()).filter(Boolean) : null;
 const ENGINES = explicit || ['chromium', 'firefox', 'webkit'];
 
 /** Tests per engine; the run fails unless exactly this many ran and passed in every engine used. */
-const EXPECTED_PER_ENGINE = 17;
+const EXPECTED_PER_ENGINE = 30;
 
-/** Phone profiles: a real device profile where the engine supports one (Firefox has no mobile mode). */
-const PHONE = {
-  chromium: { ...playwright.devices['Pixel 7'] },
-  webkit: { ...playwright.devices['iPhone 15'] },
-  firefox: { viewport: { width: 390, height: 844 }, hasTouch: true },
-};
+/**
+ * The two sizes every sending and receiving route is played at. The phone is 390px wide with touch
+ * (and a mobile browser profile where the engine has one: Firefox has no mobile mode).
+ */
+const SIZES = (engine) => [
+  { id: 'desktop 1280', touch: false, context: { viewport: { width: 1280, height: 900 } } },
+  {
+    id: 'phone 390 touch',
+    touch: true,
+    context:
+      engine === 'firefox'
+        ? { viewport: { width: 390, height: 844 }, hasTouch: true }
+        : { ...playwright.devices[engine === 'webkit' ? 'iPhone 15' : 'Pixel 7'], viewport: { width: 390, height: 844 } },
+  },
+];
 
 let passed = 0;
 let failed = 0;
 const summary = [];
 
 function newLog() {
-  return { requests: [], blocked: new Set(), responses: [], errors: [] };
+  return { requests: [], blocked: new Set(), responses: [], errors: [], dialogs: [] };
 }
 
-async function newParty(browser, name, log, file, viewport = { width: 1280, height: 900 }, profile = null, opts = {}) {
-  const context = await browser.newContext(Object.assign({ acceptDownloads: true }, profile || { viewport }));
+/**
+ * Open a release file as one party.
+ * @param {any} browser @param {string} name @param {ReturnType<typeof newLog>} log @param {string} file
+ * @param {{touch?: boolean, context?: object}|null} [size] default: desktop 1280
+ * @param {{clipboard?: boolean, share?: boolean|null, hash?: string, context?: object, camera?: boolean}} [opts]
+ */
+async function newParty(browser, name, log, file, size = null, opts = {}) {
+  const sz = size || { touch: false, context: { viewport: { width: 1280, height: 900 } } };
+  const context = await browser.newContext(Object.assign({ acceptDownloads: true }, sz.context, opts.context || {}));
   if (opts.clipboard) await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  if (opts.camera) await context.grantPermissions(['camera']);
   const page = await context.newPage();
   const self = url(file);
   page.on('request', (r) => {
@@ -83,7 +112,10 @@ async function newParty(browser, name, log, file, viewport = { width: 1280, heig
   });
   page.on('websocket', (w) => log.responses.push(`${name}: websocket ${w.url()}`));
   page.on('pageerror', (e) => log.errors.push(`${name}: ${e.message}`));
-  page.on('dialog', (d) => d.accept());
+  page.on('dialog', (d) => {
+    log.dialogs.push(`${d.type()}: ${d.message()}`);
+    d.accept();
+  });
   page.on('console', (m) => {
     if (m.type() === 'error') log.errors.push(`${name} console: ${m.text()}`);
   });
@@ -101,16 +133,25 @@ async function newParty(browser, name, log, file, viewport = { width: 1280, heig
       if (!this.href.startsWith('mailto:')) click.call(this);
     };
   });
-  if (opts.share) {
+  if (opts.share === true) {
     await page.addInitScript(() => {
-      /** @type {any} */ (navigator).share = async (d) => {
-        /** @type {any} */ (window).__shared = d;
-      };
+      Object.defineProperty(Navigator.prototype, 'share', {
+        configurable: true,
+        value: async (/** @type {any} */ d) => {
+          /** @type {any} */ (window).__shared = d;
+        },
+      });
+    });
+  } else if (opts.share === false) {
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'share', { configurable: true, value: undefined });
     });
   }
   await page.goto(opts.hash ? self + opts.hash : self);
   await page.waitForSelector('#lib-status.ok', { timeout: 30000 });
-  return { context, page, name };
+  /** Press a control the way this party does: a tap on the phone, a click on the desktop. */
+  const press = (/** @type {string} */ sel) => (sz.touch ? page.tap(sel) : page.click(sel));
+  return { context, page, name, touch: !!sz.touch, press };
 }
 
 /** Bring a party's window to the front before acting in it, as a person would. */
@@ -119,70 +160,91 @@ async function front(p) {
   return p;
 }
 
-const out = (p) => p.page.inputValue('#out-msg');
+/** The current outgoing message (it sits behind "Show the message"). */
+const out = (p) => p.page.evaluate(() => /** @type {HTMLTextAreaElement} */ (document.querySelector('#out-msg')).value);
 const visible = (p, sel) => p.page.waitForSelector(`${sel}:not([hidden])`);
+const text = (p, sel) => p.page.textContent(sel);
+const heading = (p, title) => p.page.waitForFunction((t) => document.querySelector('#h-send').textContent === t && !document.querySelector('#view-send').hidden, title);
+const stepShown = (p) => text(p, '#progress-text');
+/** The share link of the current outgoing message, worked out by the page's own core. */
+const linkOf = (p) =>
+  p.page.evaluate((base) => base + /** @type {any} */ (window).dealclearedMatch.core.messageToFragment(/** @type {HTMLTextAreaElement} */ (document.querySelector('#out-msg')).value), LINK_BASE);
 
 /** Type the buyer and confirm it in the read-back. */
 async function enter(p, domain) {
   await visible(p, '#view-entry');
-  await p.page.click('#domain');
+  await p.press('#domain');
   await p.page.fill('#domain', domain);
-  await p.page.click('#entry-check');
+  await p.press('#entry-check');
   await visible(p, '#view-confirm');
-  await p.page.click('#entry-confirm');
+  await p.press('#entry-confirm');
 }
 
 /** Start a check; returns the invite. */
 async function start(p, domain) {
   await front(p);
-  await p.page.click('#go-start');
+  await p.press('#go-start');
+  assert.strictEqual(await stepShown(p), 'Step 1 of 4: enter the buyer');
   await enter(p, domain);
-  await p.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send the invite');
+  await heading(p, 'Send the invite');
+  assert.strictEqual(await stepShown(p), 'Step 1 of 4: send the invite');
   return out(p);
 }
 
-/** Paste a message into the paste box (it moves on by itself once the whole message is in). */
-async function deliver(p, text) {
+/** Put a message into the box (it moves on by itself once the whole message is in). */
+async function deliver(p, message) {
   await front(p);
   await visible(p, '#view-paste');
-  await p.page.click('#in-msg');
-  await p.page.fill('#in-msg', text);
+  await p.press('#in-msg');
+  await p.page.fill('#in-msg', message);
 }
 
-/** Receive an invite and answer it; returns the reply. */
+/** Receive an invite through the box and answer it; returns the reply. */
 async function receive(p, invite, domain) {
   await front(p);
-  await p.page.click('#go-receive');
+  await p.press('#go-receive');
+  assert.strictEqual(await stepShown(p), 'Step 1 of 4: bring in the invite');
   await deliver(p, invite);
   await enter(p, domain);
-  await p.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send your reply');
+  await heading(p, 'Send your reply');
   return out(p);
 }
 
-/** A whole check between two parties; the route moves each message (default: the message box). */
-async function check(a, b, { domainA, domainB, route = null }) {
+/**
+ * A whole check between two parties. `route(from, to, step)` moves each message (default: the box).
+ * `openInvite(a)` may instead return the party that opened the invite (a new tab from a link).
+ * Asserts the step shown at every turn, that both sides show the same check code, and returns the
+ * two results and the responder.
+ */
+async function check(a, b, { domainA, domainB, route = null, openInvite = null }) {
   const move = route || (async (from, to) => deliver(to, await out(from)));
-  const invite = await start(a, domainA);
-  if (route) {
-    await front(b);
-    await b.page.click('#go-receive');
-    await move(a, b);
-    await enter(b, domainB);
+  await start(a, domainA);
+  if (openInvite) {
+    b = await openInvite(a);
   } else {
-    await receive(b, invite, domainB);
+    await front(b);
+    await b.press('#go-receive');
+    await move(a, b, 1);
   }
-  await b.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send your reply');
-  await move(b, a);
-  await a.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send this back');
-  await move(a, b);
+  await visible(b, '#view-entry');
+  assert.strictEqual(await stepShown(b), 'Step 2 of 4: enter the buyer', 'the page read step 1 from what came in');
+  await enter(b, domainB);
+  await heading(b, 'Send your reply');
+  assert.strictEqual(await stepShown(b), 'Step 2 of 4: send your reply');
+  await move(b, a, 2);
+  await heading(a, 'Send this back');
+  assert.strictEqual(await stepShown(a), 'Step 3 of 4: send this back');
+  await move(a, b, 3);
   await visible(b, '#view-result');
-  await b.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send this last message');
-  await move(b, a);
+  await heading(b, 'Send this last message');
+  assert.strictEqual(await stepShown(b), 'Step 4 of 4: send the last message');
+  await move(b, a, 4);
   await visible(a, '#view-result');
-  const codes = [await a.page.textContent('#check-code'), await b.page.textContent('#check-code')];
+  assert.strictEqual(await stepShown(a), 'Step 4 of 4: done');
+  const codes = [await text(a, '#check-code'), await text(b, '#check-code')];
   assert.match(codes[0], /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
   assert.strictEqual(codes[0], codes[1], 'both sides must show the same check code');
-  return [await a.page.textContent('#result-value'), await b.page.textContent('#result-value')];
+  return [await text(a, '#result-value'), await text(b, '#result-value'), b];
 }
 
 async function t(engine, name, fn) {
@@ -192,7 +254,7 @@ async function t(engine, name, fn) {
     console.log(`ok   [${engine}] ${name}`);
   } catch (e) {
     failed++;
-    console.log(`FAIL [${engine}] ${name}\n     ${e && e.stack ? e.stack.split('\n').slice(0, 3).join('\n     ') : e}`);
+    console.log(`FAIL [${engine}] ${name}\n     ${e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n     ') : e}`);
   }
 }
 
@@ -201,7 +263,7 @@ async function assertLayout(page, label) {
   const r = await page.evaluate(() => {
     const doc = document.documentElement;
     const o = { scroll: doc.scrollWidth, width: window.innerWidth, overflow: [] };
-    for (const el of document.querySelectorAll('input:not(.sr-only), textarea, select, button, h1, h2, .brand, .readback, section')) {
+    for (const el of document.querySelectorAll('input:not(.sr-only), textarea, select, button, label.button, h1, h2, .brand, .readback, section, svg, video, details')) {
       const box = el.getBoundingClientRect();
       if (box.width === 0 && box.height === 0) continue;
       if (box.left < -1 || box.right > window.innerWidth + 1) o.overflow.push(`${el.tagName}#${el.id || el.className}: ${box.left}-${box.right}`);
@@ -235,87 +297,277 @@ async function decodeShownQr(p) {
   return r.data;
 }
 
+/** Drop a file anywhere on the page (on the body, not on the box). */
+async function dropFile(p, name, type, bytes) {
+  const dt = await p.page.evaluateHandle(
+    ([n, ty, b64]) => {
+      const bin = atob(b64);
+      const u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const d = new DataTransfer();
+      d.items.add(new File([u], n, { type: ty }));
+      return d;
+    },
+    [name, type, Buffer.from(bytes).toString('base64')]
+  );
+  await p.page.dispatchEvent('body', 'dragover', { dataTransfer: dt });
+  await p.page.dispatchEvent('body', 'drop', { dataTransfer: dt });
+}
+
+/** A paste anywhere on the page (not in the box): the clipboard event a real paste makes. */
+async function pasteAnywhere(p, message, sel = 'body') {
+  await p.page.evaluate(
+    ([m, s]) => {
+      const d = new DataTransfer();
+      d.setData('text/plain', m);
+      document.querySelector(s).dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+    },
+    [message, sel]
+  );
+}
+
+/**
+ * A video file for Chromium's fake camera: a still picture of the QR code of `content`, white
+ * border included, in the plain Y4M format.
+ */
+function qrVideo(content, file) {
+  const q = encodeQr(content, { ecl: 'L' });
+  const W = 1280;
+  const H = 720;
+  const s = Math.floor(600 / (q.size + 8));
+  const x0 = Math.floor((W - q.size * s) / 2);
+  const y0 = Math.floor((H - q.size * s) / 2);
+  const Y = Buffer.alloc(W * H, 235);
+  for (let y = 0; y < q.size; y++) for (let x = 0; x < q.size; x++) {
+    if (!q.modules[y][x]) continue;
+    for (let dy = 0; dy < s; dy++) Y.fill(16, (y0 + y * s + dy) * W + x0 + x * s, (y0 + y * s + dy) * W + x0 + (x + 1) * s);
+  }
+  const UV = Buffer.alloc((W * H) / 2, 128);
+  const frame = Buffer.concat([Buffer.from('FRAME\n'), Y, UV]);
+  fs.writeFileSync(file, Buffer.concat([Buffer.from(`YUV4MPEG2 W${W} H${H} F10:1 Ip A1:1 C420jpeg\n`), frame, frame, frame]));
+}
+
+/* ------------------------------------------------------------- contrast */
+
+/**
+ * Measure, in the live page, the contrast of every visible piece of text against the background
+ * actually painted behind it. Returns the failures (below 4.5:1, or 3:1 for large text).
+ */
+async function contrastFailures(page) {
+  return page.evaluate(() => {
+    const parse = (/** @type {string} */ c) => {
+      const m = /rgba?\(([^)]+)\)/.exec(c);
+      if (!m) return null;
+      const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+      return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+    };
+    const lum = (/** @type {{r: number, g: number, b: number}} */ c) => {
+      const f = (/** @type {number} */ v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+    };
+    const bgOf = (/** @type {Element|null} */ el) => {
+      for (let e = el; e; e = e.parentElement) {
+        const c = parse(getComputedStyle(e).backgroundColor);
+        if (c && c.a >= 0.99) return c;
+        if (c && c.a > 0.01) return null; // a translucent layer: not measured here
+      }
+      return parse(getComputedStyle(document.documentElement).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 };
+    };
+    const bad = [];
+    let measured = 0;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!el || !n.textContent.trim() || el.closest('script, style, noscript, svg')) continue;
+      const box = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      if (box.width === 0 || box.height === 0 || cs.visibility === 'hidden' || el.closest('[hidden], .sr-only')) continue;
+      if (el.closest('button:disabled')) continue; // disabled controls are exempt (WCAG 1.4.3)
+      if (el.closest('details:not([open])') && !el.closest('summary')) continue;
+      const fg = parse(cs.color);
+      const bg = bgOf(el);
+      if (!fg || !bg) continue;
+      const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+      const ratio = (hi + 0.05) / (lo + 0.05);
+      const size = parseFloat(cs.fontSize);
+      const large = size >= 24 || (size >= 18.66 && Number(cs.fontWeight) >= 700);
+      measured++;
+      if (ratio < (large ? 3 : 4.5)) bad.push(`${el.tagName}#${el.id || el.className} "${n.textContent.trim().slice(0, 30)}" ${ratio.toFixed(2)}:1`);
+    }
+    return { bad, measured };
+  });
+}
+
+/** A small PNG (8-bit grey) of a QR code of `content`, for the page's "QR code from a photo". */
+function qrPng(content) {
+  const zlib = require('zlib');
+  const q = encodeQr(content, { ecl: 'L' });
+  const s = 6;
+  const n = (q.size + 8) * s;
+  const raw = Buffer.alloc((n + 1) * n, 255);
+  for (let y = 0; y < n; y++) {
+    raw[y * (n + 1)] = 0;
+    for (let x = 0; x < n; x++) {
+      const my = Math.floor(y / s) - 4;
+      const mx = Math.floor(x / s) - 4;
+      if (my >= 0 && mx >= 0 && my < q.size && mx < q.size && q.modules[my][mx]) raw[y * (n + 1) + 1 + x] = 0;
+    }
+  }
+  const table = Array.from({ length: 256 }, (_, i) => {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([len, body, sum]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(n, 0);
+  ihdr.writeUInt32BE(n, 4);
+  ihdr[8] = 8; // bit depth; colour type 0 (grey), compression, filter and interlace stay 0
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 async function runEngine(engine, browser) {
   const log = newLog();
   const escaped = () => log.requests.filter((r) => !log.blocked.has(r)).map((r) => `${r.method()} ${r.url()}`);
+  const canClip = engine === 'chromium';
   let parties;
   const T = (name, fn) => t(engine, name, fn);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dcm-e2e-'));
+  /** Close parties and check their log: no page error, no dialog, no request. */
+  const done = async (l, ...ps) => {
+    assert.deepStrictEqual(l.errors, []);
+    assert.deepStrictEqual(l.dialogs, [], 'no dialog should have opened');
+    assert.strictEqual(l.requests.length, 0, 'no network request: ' + l.requests.map((r) => r.url()).join(', '));
+    assert.deepStrictEqual(l.responses, []);
+    for (const p of ps) {
+      const v = await p.page.evaluate(() => /** @type {any} */ (window).__cspViolations || []);
+      assert.deepStrictEqual(v, [], 'no Content-Security-Policy violation');
+      await p.context.close();
+    }
+  };
 
-  await T('the first screen offers two choices only', async () => {
+  await T('the first screen offers two choices only, and nothing technical outside Details', async () => {
     const a = await newParty(browser, 'A', log, NEUTRAL);
     const b = await newParty(browser, 'B', log, NEUTRAL);
     parties = { a, b };
     const buttons = await a.page.$$eval('#view-home button', (els) => els.map((e) => e.textContent.trim()));
-    assert.deepStrictEqual(buttons, ['Start a checkI will send the invite', 'I have received a checkSomeone sent me an invite']);
+    assert.deepStrictEqual(buttons, ['Start a checkI will send the invite', "I've received a checkSomeone sent me an invite"]);
     assert.strictEqual(await a.page.isVisible('#progress'), false);
+    assert.strictEqual(await a.page.evaluate(() => /** @type {HTMLDetailsElement} */ (document.querySelector('#details')).open), false);
+    const seen = await a.page.evaluate(() => document.body.innerText);
+    assert.ok(!/SHA-256|[Ff]ingerprint|DEALCLEARED[|-]|[0-9a-f]{32}|[Ww]asm|run=/.test(seen), 'technical text is visible on the first screen');
+    // No deal reference box anywhere: the reference is never typed.
+    assert.strictEqual(await a.page.locator('input:not([type]), input[type="text"]').count(), 1, 'the only text box is the buyer');
   });
 
-  await T('same buyer (different spellings) gives Same, matching codes, one message at a time', async () => {
+  await T('same buyer in different spellings gives Same; the reference is generated; the step is shown at every turn', async () => {
     const { a, b } = parties;
     const invite = await start(a, 'https://www.Example.com/');
-    assert.match(await a.page.textContent('#progress-text'), /^Step 1 of 4/);
-    assert.match(invite, /^DealCleared check\. Open dealcleared\.com\/match/);
+    assert.match(invite, /^DealCleared check\. Open dealcleared\.com\/match, choose "I've received a check" and paste this whole message\.\n/);
     assert.ok(!/example/i.test(invite), 'the entry never appears in a message');
-    const ref = await a.page.textContent('#d-ref');
-    assert.match(ref, /^[a-z]+-[a-z]+-[a-z]+-\d{2}$/, 'a generated reference');
+    const ref = await text(a, '#d-ref');
+    assert.match(ref, /^[a-z]+-[a-z]+-[a-z]+-\d{2}$/, 'a generated reference: three words and two digits');
     assert.ok(invite.includes(ref.toUpperCase()));
-    const [ra, rb] = await check(a, b, { domainA: 'unused', domainB: 'example.com', route: null }).catch(async () => [null, null]);
-    void ra;
-    void rb;
+    await a.page.click('#reset');
+    assert.strictEqual(log.dialogs.length, 1, 'cancelling a check in progress asks first');
+    log.dialogs.length = 0;
+    const [ra, rb] = await check(a, b, { domainA: 'https://www.Example.com/', domainB: ' EXAMPLE.com. ' });
+    assert.deepStrictEqual([ra, rb], ['Same', 'Same']);
+    // A different check gets a different reference.
+    assert.notStrictEqual(await text(a, '#d-ref'), ref);
   });
 
-  await T('Same: both see the result huge, the code to read out, and a warning if the codes differ', async () => {
+  await T('the result is shown big with its check code; fingerprints, run counts and hashes sit behind Details', async () => {
     const { a, b } = parties;
     for (const p of [a, b]) {
       await front(p);
-      await p.page.click('#reset');
+      const r = await p.page.evaluate(() => {
+        const el = document.querySelector('#result-value');
+        const d = /** @type {HTMLDetailsElement} */ (document.querySelector('#details'));
+        return { size: parseFloat(getComputedStyle(el).fontSize), open: d.open, seen: document.body.innerText, focus: document.activeElement && document.activeElement.id };
+      });
+      assert.ok(r.size >= 48, `the result is ${r.size}px`);
+      assert.strictEqual(r.open, false);
+      assert.ok(/\bSame\b/.test(r.seen) && /Read this code to each other/.test(r.seen));
+      assert.ok(!/SHA-256|[Ff]ingerprint|DEALCLEARED[|-]|[0-9a-f]{32}|[Ww]asm|run=|Tries used/.test(r.seen), 'technical text is visible outside Details');
+      assert.strictEqual(r.focus, 'result-value', 'the result is announced: it takes the focus');
     }
-    const [ra, rb] = await check(a, b, { domainA: 'https://www.Example.com/', domainB: 'example.com' });
-    assert.deepStrictEqual([ra, rb], ['Same', 'Same']);
-    assert.match(await b.page.textContent('#entry-note').catch(() => ''), /|/);
-    assert.strictEqual(await a.page.textContent('#progress-text'), 'Step 4 of 4: done');
+    assert.strictEqual(await text(a, '#result-explain'), 'You both entered the same buyer.');
     await a.page.click('#codes-differ');
-    assert.strictEqual(await a.page.textContent('#codes-warn'), 'Something went wrong. Do not trust this result.');
+    assert.strictEqual(await text(a, '#codes-warn'), 'Something went wrong. Do not trust this result.');
+    assert.strictEqual(await a.page.isVisible('#codes-warn'), true);
     await a.page.click('#codes-match');
     assert.strictEqual(await a.page.isVisible('#codes-warn'), false);
+    assert.strictEqual(await a.page.isVisible('#codes-ok'), true);
+    // Details: the facts are there once opened.
+    await a.page.click('#details summary');
+    assert.match(await text(a, '#my-commit'), /^DEALCLEARED-COMMIT-V1\|[A-Z0-9-]+\|[0-9a-f]{64}$/);
+    assert.match(await text(a, '#their-commit'), /^DEALCLEARED-COMMIT-V1\|[A-Z0-9-]+\|[0-9a-f]{64}$/);
+    assert.strictEqual(await text(a, '#d-runs'), '1 of 2');
+    assert.strictEqual(await text(a, '#d-step'), '4 of 4');
+    assert.match(await a.page.innerText('#details'), /WebAssembly SHA-256\s+74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988/);
+    await a.page.click('#details summary');
   });
 
-  await T('Different, then one Try again on the same reference, then no third run on either side', async () => {
+  await T('Different, then exactly one Try again on the same reference, then a third run is refused on both sides', async () => {
     const { a, b } = parties;
     for (const p of [a, b]) {
       await front(p);
-      await p.page.click('#reset');
+      await p.page.click('#new-check');
     }
-    assert.deepStrictEqual(await check(a, b, { domainA: 'example.com', domainB: 'example.org' }), ['Different', 'Different']);
-    const ref = await a.page.textContent('#d-ref');
+    assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'example.org' })).slice(0, 2), ['Different', 'Different']);
+    assert.strictEqual(await text(a, '#result-explain'), 'You entered different buyers. Nothing else was revealed.');
+    const ref = await text(a, '#d-ref');
     assert.strictEqual(await a.page.isVisible('#retry'), true);
+    assert.strictEqual(await b.page.isVisible('#retry'), false, 'only the side that started offers Try again');
+    await front(a);
     await a.page.click('#retry');
-    assert.match(await a.page.textContent('#entry-note'), /Last try of check/);
+    assert.match(await text(a, '#entry-note'), /^Last try of check /);
     await enter(a, 'example.org');
+    await heading(a, 'Send the invite');
     const invite2 = await out(a);
     assert.ok(invite2.includes(ref.toUpperCase()), 'the same reference');
+    // B is still on its finished check: the new invite asks before it replaces anything.
     await front(b);
-    await b.page.click('#new-check');
-    await b.page.click('#go-receive');
-    await deliver(b, invite2);
-    assert.match(await b.page.textContent('#entry-note'), /This is the last try/);
+    await pasteAnywhere(b, invite2);
+    await visible(b, '#view-link');
+    assert.match(await text(b, '#link-text'), /Opening it closes the finished check on this page\.$/);
+    assert.strictEqual(await text(b, '#result-value'), 'Different', 'the finished check is still there');
+    await b.page.click('#link-use');
+    assert.match(await text(b, '#entry-note'), /This is the last try\. Continuing means you agree\.$/);
     await enter(b, 'example.org');
-    await b.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send your reply');
+    await heading(b, 'Send your reply');
     await deliver(a, await out(b));
-    await a.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send this back');
+    await heading(a, 'Send this back');
     await deliver(b, await out(a));
     await visible(b, '#view-result');
     await deliver(a, await out(b));
     await visible(a, '#view-result');
-    assert.strictEqual(await a.page.textContent('#result-value'), 'Same');
-    assert.strictEqual(await a.page.isVisible('#retry'), false, 'no third run');
+    assert.strictEqual(await text(a, '#result-value'), 'Same');
+    assert.strictEqual(await a.page.isVisible('#retry'), false, 'no third run is offered');
+    assert.strictEqual(await text(a, '#done-text'), 'This check is finished.');
     // A third invite of this reference is refused on the receiving side too.
     await front(b);
     await b.page.click('#new-check');
     await b.page.click('#go-receive');
     await deliver(b, invite2);
-    assert.strictEqual(await b.page.textContent('#in-error'), 'This check has already been tried twice. Ask them to start a new check.');
-    assert.strictEqual(await b.page.textContent('#in-error-action'), 'Back to start');
+    assert.strictEqual(await text(b, '#in-error'), 'This check has already been tried twice. Ask them to start a new check.');
+    assert.strictEqual(await text(b, '#in-error-action'), 'Back to start');
+    const runs = await a.page.evaluate((r) => JSON.parse(localStorage.getItem('dealcleared-match.runs.v1'))[r].count, ref.toUpperCase());
+    assert.strictEqual(runs, 2);
+    await b.page.click('#in-error-action');
   });
 
   await T('both started: one sentence, one button, and the check finishes with no run used up', async () => {
@@ -325,202 +577,498 @@ async function runEngine(engine, browser) {
     const ia = await start(a, 'example.com');
     const ib = await start(b, 'example.com');
     await deliver(a, ib);
-    assert.strictEqual(await a.page.textContent('#in-error'), 'You both started a check. Only one of you should.');
-    assert.strictEqual(await a.page.textContent('#in-error-action'), 'Use their check instead');
+    assert.strictEqual(await text(a, '#in-error'), 'You both started a check. Only one of you should.');
+    assert.strictEqual(await text(a, '#in-error-action'), 'Use their check instead');
+    assert.strictEqual(await out(a), ia, 'nothing changes until the button is pressed');
     await a.page.click('#in-error-action');
-    await a.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send your reply');
+    await heading(a, 'Send your reply');
     await deliver(b, await out(a));
-    await b.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send this back');
+    await heading(b, 'Send this back');
     await deliver(a, await out(b));
     await visible(a, '#view-result');
     await deliver(b, await out(a));
     await visible(b, '#view-result');
-    assert.strictEqual(await a.page.textContent('#result-value'), 'Same');
-    // A's own invite was never counted.
+    assert.strictEqual(await text(a, '#result-value'), 'Same');
+    assert.strictEqual(await text(a, '#check-code'), await text(b, '#check-code'));
+    // A's own invite was never counted, and the shared check counted once on each side.
     const refA = /\|([A-Z0-9-]+)\|run=/.exec(ia)[1];
-    const runs = await a.page.evaluate((r) => JSON.parse(localStorage.getItem('dealcleared-match.runs.v1') || '{}')[r], refA);
-    assert.strictEqual(runs, undefined);
-    assert.deepStrictEqual(glog.errors, []);
-    assert.strictEqual(glog.requests.length, 0);
-    await a.context.close();
-    await b.context.close();
+    const refB = /\|([A-Z0-9-]+)\|run=/.exec(ib)[1];
+    for (const p of [a, b]) {
+      const runs = await p.page.evaluate(() => JSON.parse(localStorage.getItem('dealcleared-match.runs.v1') || '{}'));
+      assert.strictEqual(runs[refA], undefined);
+      assert.strictEqual(runs[refB].count, 1);
+    }
+    await done(glog, a, b);
   });
 
-  await T('plain guidance: shared-site warning, junk, own message, an old message, a new check', async () => {
+  await T('wrong messages are refused in plain words: junk, own, used, later, cut off, another check, an earlier try, two at once, too long', async () => {
     const glog = newLog();
     const a = await newParty(browser, 'A', glog, NEUTRAL);
     const b = await newParty(browser, 'B', glog, NEUTRAL);
+    const c = await newParty(browser, 'C', glog, NEUTRAL);
+    const err = (p) => text(p, '#in-error');
+    const tryIt = async (p, message, want) => {
+      await deliver(p, message);
+      if (!(await p.page.isVisible('#in-error-box'))) await p.page.click('#in-submit');
+      await visible(p, '#in-error-box');
+      const got = await err(p);
+      if (want instanceof RegExp) assert.match(got, want);
+      else assert.strictEqual(got, want);
+      assert.strictEqual(await text(p, '#in-error-action'), 'Clear and try again');
+      await p.page.click('#in-error-action');
+      assert.strictEqual(await p.page.inputValue('#in-msg'), '');
+    };
     await front(a);
     await a.page.click('#go-start');
     await a.page.fill('#domain', 'https://social.example/examplebuyer');
     await a.page.click('#entry-check');
     assert.strictEqual(await a.page.getAttribute('#readback-note', 'class'), 'note warn');
-    assert.match(await a.page.textContent('#readback-note'), /every buyer on it would count as the Same/);
+    assert.match(await text(a, '#readback-note'), /every buyer on it would count as the Same/);
     await a.page.click('#entry-change');
+    await a.page.fill('#domain', 'someone@example.com');
+    await a.page.click('#entry-check');
+    assert.strictEqual(await a.page.isVisible('#entry-error'), true, 'an email address is refused');
     await enter(a, 'example.com');
+    await heading(a, 'Send the invite');
     const invite = await out(a);
-    // Junk, and our own invite.
-    await deliver(a, 'hello, here it is');
-    await a.page.click('#in-submit');
-    assert.strictEqual(await a.page.textContent('#in-error'), 'That is not a DealCleared message. Copy their whole message and paste it again.');
-    await a.page.click('#in-error-action');
-    await deliver(a, invite);
-    assert.match(await a.page.textContent('#in-error'), /your own message/);
-    // B sees "This is a new check", and a chat-app name in front does no harm.
+    await tryIt(a, 'hello, here it is', 'That is not a DealCleared message. Copy their whole message and paste it again.');
+    await tryIt(a, invite, 'That is your own message. Send it to them, then bring in what they send back.');
+    await tryIt(a, invite + '\n' + invite, 'That holds more than one message. Paste only their newest message.');
+    await tryIt(a, 'x'.repeat(9000), 'That is too long to be a check message. Paste only the message they sent.');
+    // B takes the invite; a chat-app name in front does no harm.
     await front(b);
     await b.page.click('#go-receive');
-    await deliver(b, 'Alex: ' + invite);
-    assert.match(await b.page.textContent('#entry-note'), /^This is a new check: [a-z]+-[a-z]+-[a-z]+-\d{2}\.$/);
+    await tryIt(b, invite.replace(/step=1\/4/, 'step=3/4'), /missing or changed/);
+    await deliver(b, 'Alex, 10:02: ' + invite);
+    assert.match(await text(b, '#entry-note'), /^This is a new check: [a-z]+-[a-z]+-[a-z]+-\d{2}\.$/);
     await enter(b, 'example.net');
-    await b.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send your reply');
-    // B pastes the invite again: an old message.
-    await deliver(b, invite);
-    assert.strictEqual(await b.page.textContent('#in-error'), 'You have already used that message. Paste their newest one.');
-    // A cut-off message.
+    await heading(b, 'Send your reply');
     const reply = await out(b);
-    await deliver(a, reply.slice(0, reply.length - 30));
-    await a.page.click('#in-submit');
-    assert.match(await a.page.textContent('#in-error'), /missing or changed/);
-    assert.deepStrictEqual(glog.errors, []);
-    assert.strictEqual(glog.requests.length, 0);
-    await a.context.close();
-    await b.context.close();
+    await tryIt(b, invite, 'You have already used that message. Bring in their newest one.');
+    await tryIt(b, reply, 'That is your own message. Send it to them, then bring in what they send back.');
+    // A: a cut-off reply, a reply with one character changed, then a message of another check.
+    await tryIt(a, reply.slice(0, reply.length - 30), /missing or changed/);
+    await tryIt(a, reply.replace(/([A-Za-z0-9_-])(\|chk=)/, (m, ch, rest) => (ch === 'A' ? 'B' : 'A') + rest), /missing or changed/);
+    const other = await start(c, 'example.com');
+    await front(c);
+    await c.page.click('#reset');
+    const d2 = await newParty(browser, 'D', glog, NEUTRAL);
+    const otherReply = await receive(d2, other, 'example.com');
+    await tryIt(a, otherReply, /^This message is for another check \([a-z]+-[a-z]+-[a-z]+-\d{2}\)\. Bring in the message for [a-z-]+\d{2}\.$/);
+    // The real reply moves A on; then the same reply again is refused as used, and B refuses a later step.
+    await deliver(a, reply);
+    await heading(a, 'Send this back');
+    const third = await out(a);
+    await tryIt(a, reply, 'You have already used that message. Bring in their newest one.');
+    // An earlier try of the same check: same reference, another run.
+    const th = await themis();
+    const refUp = /\|([A-Z0-9-]+)\|run=/.exec(invite)[1];
+    const S = new core.Session({ role: 'responder', dealRef: refUp, canonicalSecret: 'domain:example.com', createComparator: th.createComparator });
+    const I = new core.Session({ role: 'initiator', dealRef: refUp, canonicalSecret: 'domain:example.com', createComparator: th.createComparator });
+    const stale = await I.receive((await S.receive(await I.start())).outgoing);
+    const stale4 = await S.receive(stale.outgoing);
+    await tryIt(a, core.formatChatMessage({ block: stale4.outgoing }), 'That message is from an earlier try of this check. Bring in their newest message.');
+    await tryIt(b, core.formatChatMessage({ block: stale.outgoing }), 'That message is from an earlier try of this check. Bring in their newest message.');
+    // After all of that the check still completes, and nothing was counted twice.
+    await deliver(b, third);
+    await visible(b, '#view-result');
+    await deliver(a, await out(b));
+    await visible(a, '#view-result');
+    assert.deepStrictEqual([await text(a, '#result-value'), await text(b, '#result-value')], ['Different', 'Different']);
+    assert.strictEqual(await text(a, '#check-code'), await text(b, '#check-code'));
+    assert.deepStrictEqual(glog.dialogs, ['confirm: Stop this check? The other person will have to start again too.']);
+    glog.dialogs.length = 0;
+    await done(glog, a, b, c, d2);
   });
 
-  await T('Copy, Paste from clipboard and Share move the messages; Share is hidden where unsupported', async () => {
-    const clog = newLog();
-    const canClip = engine === 'chromium';
-    const a = await newParty(browser, 'A', clog, NEUTRAL, undefined, null, { clipboard: canClip, share: true });
-    const b = await newParty(browser, 'B', clog, NEUTRAL, undefined, null, { clipboard: canClip });
-    await start(a, 'example.com');
-    // Share: the system share sheet gets exactly the message.
-    assert.strictEqual(await a.page.isVisible('#out-share'), true);
-    await a.page.click('#out-share');
-    const shared = await a.page.evaluate(() => /** @type {any} */ (window).__shared);
-    assert.deepStrictEqual(shared, { title: 'DealCleared check', text: await out(a) });
-    // Without the Web Share API the button is not shown.
-    assert.strictEqual(await b.page.evaluate(() => typeof navigator.share), engine === 'webkit' ? (await b.page.evaluate(() => typeof navigator.share)) : 'undefined');
-    if ((await b.page.evaluate(() => typeof navigator.share)) !== 'function') assert.strictEqual(await b.page.isVisible('#out-share'), false);
-    // Copy: the button confirms.
-    await a.page.click('#out-copy');
-    await a.page.waitForFunction(() => /^(Copied|Select it and copy)$/.test(document.querySelector('#out-copy').textContent));
+  await T('hostile input is only ever text: markup, oversized and broken files, pictures and links change nothing', async () => {
+    const glog = newLog();
+    const evil = '<img src=x onerror=alert(1)><script>alert(2)</script><svg onload=alert(3)>';
+    const b = await newParty(browser, 'B', glog, NEUTRAL);
+    const shape = () =>
+      b.page.evaluate(() => ({ scripts: document.scripts.length, bad: document.querySelectorAll('img, iframe, object, embed, link, form, a').length, title: document.title }));
+    const before = await shape();
+    await front(b);
+    await b.page.click('#go-receive');
+    const refused = async (want) => {
+      await visible(b, '#in-error-box');
+      assert.strictEqual(await text(b, '#in-error'), want);
+      await b.page.click('#in-error-action');
+    };
+    await b.page.fill('#in-msg', evil);
+    await b.page.click('#in-submit');
+    await refused('That is not a DealCleared message. Copy their whole message and paste it again.');
+    await b.page.fill('#in-msg', `DEALCLEARED|v1|${evil}|run=0000000000000000|step=1/4|AAAA|chk=00000000`);
+    await refused('Part of the message is missing or changed. Copy their whole message again and paste it.');
+    await pasteAnywhere(b, 'https://dealcleared.com/match#m=' + 'A'.repeat(5000));
+    await refused('That link is not complete. Ask them to send the message again.');
+    await pasteAnywhere(b, 'https://dealcleared.com/match#m=AQEAAAAAAAAAAAAA');
+    await refused('That link is not complete. Ask them to send the message again.');
+    // Files: far too large, not a picture, a picture with no QR code, a QR code that is not ours.
+    await b.page.setInputFiles('#in-file', { name: 'big.txt', mimeType: 'text/plain', buffer: Buffer.alloc(1024 * 1024, 0x41) });
+    await refused('That file is too large to be a check message.');
+    await b.page.setInputFiles('#in-file', { name: 'evil.txt', mimeType: 'text/plain', buffer: Buffer.from(evil) });
+    await refused('That is not a DealCleared message. Copy their whole message and paste it again.');
+    await b.page.setInputFiles('#in-photo', { name: 'x.png', mimeType: 'image/png', buffer: Buffer.from(evil + 'not a picture at all') });
+    await refused('That file is not a picture this browser can read. Use a photo or screenshot of the QR code.');
+    await b.page.setInputFiles('#in-photo', { name: 'blank.png', mimeType: 'image/png', buffer: await b.page.locator('#in-label').screenshot() });
+    await refused('No QR code was found in that picture. Take it closer and straight on, then try again.');
+    await b.page.setInputFiles('#in-photo', { name: 'other.png', mimeType: 'image/png', buffer: qrPng('https://example.com/' + evil) });
+    await refused('That is not a DealCleared message. Copy their whole message and paste it again.');
+    await dropFile(b, 'evil.png', 'image/png', qrPng('https://dealcleared.com/match#m=' + evil));
+    await refused('That link is not complete. Ask them to send the message again.');
+    assert.deepStrictEqual(await shape(), before, 'nothing was added to the page');
+    // Links that are not messages: the card says so, and the address bar is cleaned every time.
+    for (const hash of ['#m=', '#m=%3Cscript%3Ealert(1)%3C/script%3E', '#m=' + 'A'.repeat(5000), '#m=AQEAAAAAAAAAAAAA', '#m=!!!!']) {
+      const x = await newParty(browser, 'X', glog, NEUTRAL, null, { hash });
+      await visible(x, '#view-link');
+      assert.strictEqual(await text(x, '#h-link'), 'This link is not complete');
+      assert.strictEqual(await x.page.isVisible('#link-use'), false);
+      assert.ok(!(await x.page.evaluate(() => location.href)).includes('#'), 'the fragment is taken out of the address bar');
+      await x.page.click('#link-dismiss');
+      assert.strictEqual(await x.page.isVisible('#view-home'), true);
+      await x.context.close();
+    }
+    // The page that took all of that still runs a whole check.
+    const a = await newParty(browser, 'A', glog, NEUTRAL);
+    await front(b);
+    await b.page.click('#reset');
+    assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'example.com' })).slice(0, 2), ['Same', 'Same']);
+    await done(glog, a, b);
+  });
+
+  await T('a link never destroys a check: it is treated as a paste, or it asks first', async () => {
+    const glog = newLog();
+    const a = await newParty(browser, 'A', glog, NEUTRAL, null, { clipboard: canClip });
+    const b = await newParty(browser, 'B', glog, NEUTRAL);
+    const c = await newParty(browser, 'C', glog, NEUTRAL);
+    const hashOf = async (p) => (await linkOf(p)).slice(LINK_BASE.length - 3);
+    /** As if the person pasted the link into the address bar of the tab that holds the check. */
+    const addressBar = async (p, hash) => {
+      await front(p);
+      await p.page.evaluate((h) => {
+        location.hash = h;
+      }, hash);
+      await p.page.waitForFunction(() => !location.href.includes('#m='));
+    };
+    await start(c, 'example.org');
+    const foreign = await hashOf(c);
+    // While typing the buyer: nothing moves, and what was typed stays.
+    await front(a);
+    await a.page.click('#go-start');
+    await a.page.fill('#domain', 'example.com');
+    await addressBar(a, foreign);
+    assert.strictEqual(await a.page.isVisible('#view-entry'), true);
+    assert.strictEqual(await a.page.inputValue('#domain'), 'example.com');
+    assert.match(await text(a, '#toast'), /^Finish this step first\./);
+    await a.page.click('#entry-check');
+    await a.page.click('#entry-confirm');
+    await heading(a, 'Send the invite');
+    const invite = await out(a);
+    assert.strictEqual(await a.page.evaluate(() => {
+      const e = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    }), true, 'leaving a check in progress asks first');
+    // Someone else's invite arrives as a link in this tab: one sentence, one button, nothing lost.
+    await addressBar(a, foreign);
+    assert.strictEqual(await text(a, '#in-error'), 'You both started a check. Only one of you should.');
+    assert.strictEqual(await out(a), invite, 'the check in progress is untouched');
+    await a.page.click('#in-error-box'); // not the button
+    // B answers; B's reply opened in a NEW tab cannot continue A's check, and says where to take it.
+    const reply = await receive(b, invite, 'example.com');
+    const replyHash = await hashOf(b);
+    const n = await newParty(browser, 'N', glog, NEUTRAL, null, { hash: replyHash, clipboard: canClip });
+    await visible(n, '#view-link');
+    assert.strictEqual(await text(n, '#h-link'), 'This message belongs to a check you already have open');
+    assert.match(await text(n, '#link-text'), /^It is step 2 of 4 of check [a-z]+-[a-z]+-[a-z]+-\d{2}\. Copy it here, go back to the tab or window where that check is open, and paste it there\./);
+    assert.strictEqual(await n.page.isVisible('#link-use'), false);
+    assert.strictEqual(await n.page.isVisible('#link-copy'), true);
+    assert.ok(!(await n.page.evaluate(() => location.href)).includes('#'));
     if (canClip) {
-      assert.strictEqual(await a.page.textContent('#out-copy'), 'Copied');
-      assert.strictEqual(await a.page.evaluate(() => navigator.clipboard.readText()), await out(a));
-      // B pastes from the clipboard (a shared clipboard between two people is simulated by writing it).
-      const invite = await out(a);
-      await front(b);
-      await b.page.click('#go-receive');
-      await b.page.evaluate((m) => navigator.clipboard.writeText(m), invite);
-      await b.page.click('#in-clipboard');
-      await visible(b, '#view-entry');
-      assert.match(await b.page.textContent('#entry-note'), /This is a new check/);
+      await n.page.click('#link-copy');
+      await n.page.waitForFunction(() => /^Copied\./.test(document.querySelector('#toast').textContent));
+      const copied = await n.page.evaluate(() => navigator.clipboard.readText());
+      assert.strictEqual((await core.parseChatMessage(copied)).block, (await core.parseChatMessage(reply)).block);
     }
-    assert.deepStrictEqual(clog.errors, []);
-    assert.strictEqual(clog.requests.length, 0);
-    await a.context.close();
-    await b.context.close();
+    await n.page.click('#link-dismiss');
+    // The same link in A's own tab is simply the next message.
+    await addressBar(a, replyHash);
+    await heading(a, 'Send this back');
+    assert.strictEqual(await stepShown(a), 'Step 3 of 4: send this back');
+    // Mid-check, a new invite by link: it says what opening it would do, and waits.
+    await addressBar(a, foreign);
+    assert.strictEqual(await text(a, '#in-error'), 'This is a new check from them. Opening it ends the check on this page.');
+    assert.strictEqual(await text(a, '#in-error-action'), 'Open the new check');
+    await deliver(b, await out(a));
+    await visible(b, '#view-result');
+    await addressBar(a, await hashOf(b));
+    await visible(a, '#view-result');
+    assert.deepStrictEqual([await text(a, '#result-value'), await text(b, '#result-value')], ['Same', 'Same']);
+    assert.strictEqual(await text(a, '#check-code'), await text(b, '#check-code'));
+    // A finished check and a new invite: the card asks, "Not now" leaves the result in place.
+    await addressBar(a, foreign);
+    await visible(a, '#view-link');
+    assert.strictEqual(await text(a, '#h-link'), 'You have received a check');
+    assert.match(await text(a, '#link-text'), /Opening it closes the finished check on this page\.$/);
+    await a.page.click('#link-dismiss');
+    assert.strictEqual(await a.page.isVisible('#view-link'), false);
+    assert.strictEqual(await text(a, '#result-value'), 'Same');
+    assert.strictEqual(await a.page.evaluate(() => {
+      const e = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    }), false);
+    await done(glog, a, b, c, n);
   });
 
-  await T('Email opens a mailto: address with the subject and the whole message', async () => {
-    const elog = newLog();
-    const a = await newParty(browser, 'A', elog, NEUTRAL);
-    const invite = await start(a, 'example.com');
-    await a.page.click('#out-email');
-    const opened = await a.page.evaluate(() => /** @type {any} */ (window).__opened);
-    assert.strictEqual(opened.length, 1);
-    const m = /^mailto:\?subject=([^&]*)&body=(.*)$/.exec(opened[0]);
-    assert.ok(m, opened[0]);
-    assert.strictEqual(decodeURIComponent(m[1]), 'DealCleared check: your turn');
-    const body = decodeURIComponent(m[2]);
-    assert.match(body, /^Here is my DealCleared check message\. Open dealcleared\.com\/match, choose "I have received a check" and paste everything below\./);
-    assert.ok(body.includes(invite));
-    assert.ok(!/example\.com/.test(body));
-    assert.strictEqual(elog.requests.length, 0);
-    await a.context.close();
-  });
+  /* ------------------------------------------- every route, at both sizes */
 
-  await T('Share as link: the message rides after "#", opens the check, and leaves the address bar', async () => {
-    const llog = newLog();
-    const a = await newParty(browser, 'A', llog, NEUTRAL, undefined, null, { clipboard: engine === 'chromium' });
-    const invite = await start(a, 'example.com');
-    assert.strictEqual(await a.page.isVisible('#out-link'), true);
-    const link = await a.page.evaluate(() => 'https://dealcleared.com/match#m=' + dealclearedMatch.core.toBase64Url(new TextEncoder().encode(document.querySelector('#out-msg').value)));
-    if (engine === 'chromium') {
-      await a.page.click('#out-link');
-      assert.strictEqual(await a.page.evaluate(() => navigator.clipboard.readText()), link);
-    }
-    assert.ok(!/example/.test(link), 'the link never holds the buyer');
-    // B opens the link (here: the same page from disk, with the same fragment).
-    const b = await newParty(browser, 'B', llog, NEUTRAL, undefined, null, { hash: link.slice(link.indexOf('#')) });
-    assert.strictEqual(await b.page.evaluate(() => location.hash), '', 'the fragment is taken out of the address bar at once');
-    assert.strictEqual(await b.page.isVisible('#link-confirm'), true);
-    await b.page.click('#link-use');
-    await visible(b, '#view-entry');
-    assert.match(await b.page.textContent('#entry-note'), /This is a new check/);
-    await enter(b, 'example.com');
-    await b.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send your reply');
-    // The link is offered for the invite only.
-    assert.strictEqual(await b.page.isVisible('#out-link'), false);
-    void invite;
-    assert.strictEqual(llog.requests.length, 0, 'opening a link makes no request beyond the page itself');
-    assert.deepStrictEqual(llog.errors, []);
-    await a.context.close();
-    await b.context.close();
-  });
+  for (const size of SIZES(engine)) {
+    const at = `[${size.id}]`;
+    const pair = async (l, optsA = {}, optsB = optsA) => [await newParty(browser, 'A', l, NEUTRAL, size, optsA), await newParty(browser, 'B', l, NEUTRAL, size, optsB)];
+    const width = async (p) => assert.strictEqual(await p.page.evaluate(() => window.innerWidth), size.context.viewport.width);
 
-  await T('QR code: every message drawn on the page decodes byte for byte, and a full check runs over it', async () => {
-    const qlog = newLog();
-    const a = await newParty(browser, 'A', qlog, NEUTRAL);
-    const b = await newParty(browser, 'B', qlog, NEUTRAL);
-    const viaQr = async (from, to) => {
-      await front(from);
-      await from.page.click('#out-qr');
-      await visible(from, '#out-qr-box');
-      const text = await decodeShownQr(from);
-      assert.strictEqual(text, await out(from));
-      await deliver(to, text);
-    };
-    assert.deepStrictEqual(await check(a, b, { domainA: 'example.com', domainB: 'EXAMPLE.com', route: viaQr }), ['Same', 'Same']);
-    // Scanning needs an on-device detector; without one the button is not offered.
-    if ((await b.page.evaluate(() => typeof (/** @type {any} */ (window).BarcodeDetector))) !== 'function') {
-      assert.strictEqual(await b.page.isVisible('#in-scan-label'), false);
-    }
-    assert.deepStrictEqual(qlog.errors, []);
-    assert.strictEqual(qlog.requests.length, 0);
-    await a.context.close();
-    await b.context.close();
-  });
+    await T(`${at} Copy and Paste: the Copy button, the Paste button, the box, and a paste anywhere on the page`, async () => {
+      const l = newLog();
+      const [a, b] = await pair(l, { clipboard: canClip });
+      await width(a);
+      const route = async (from, to, step) => {
+        await front(from);
+        const message = await out(from);
+        await from.press('#out-copy');
+        await from.page.waitForFunction(() => /^(Copied|Select it and copy)$/.test(document.querySelector('#out-copy').textContent));
+        if (canClip) {
+          assert.strictEqual(await text(from, '#out-copy'), 'Copied');
+          assert.strictEqual(await from.page.evaluate(() => navigator.clipboard.readText()), message, 'the clipboard holds exactly the message');
+        } else if ((await text(from, '#out-copy')) !== 'Copied') {
+          // No clipboard access in this engine's test profile: the message opens, selected, to copy by hand.
+          assert.strictEqual(await from.page.evaluate(() => /** @type {HTMLDetailsElement} */ (document.querySelector('#out-raw')).open), true);
+        }
+        await front(to);
+        await visible(to, '#view-paste');
+        if (step % 2 === 1 && canClip) {
+          await to.page.evaluate((m) => navigator.clipboard.writeText(m), message); // the other person's clipboard
+          await to.press('#in-clipboard');
+        } else if (step === 2) {
+          await pasteAnywhere(to, message); // not in the box: on the page
+        } else {
+          await deliver(to, message);
+        }
+      };
+      assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'www.example.com', route })).slice(0, 2), ['Same', 'Same']);
+      // A paste on the first screen is taken as the invite it is; a paste of a message into the buyer box is not typed in.
+      const [c, d] = await pair(l);
+      const invite = await start(c, 'example.com');
+      await front(d);
+      await pasteAnywhere(d, invite);
+      await visible(d, '#view-entry');
+      assert.match(await text(d, '#entry-note'), /^This is a new check: /);
+      await pasteAnywhere(d, invite, '#domain');
+      assert.strictEqual(await d.page.inputValue('#domain'), '');
+      assert.match(await text(d, '#toast'), /^Finish this step first\./);
+      await c.context.close();
+      await d.context.close();
+      await done(l, a, b);
+    });
 
-  await T('file: download a message, then open it or drop it on the other page', async () => {
-    const flog = newLog();
-    const a = await newParty(browser, 'A', flog, NEUTRAL);
-    const b = await newParty(browser, 'B', flog, NEUTRAL);
-    let n = 0;
-    const viaFile = async (from, to) => {
-      await front(from);
-      const [dl] = await Promise.all([from.page.waitForEvent('download'), from.page.click('#out-file')]);
-      assert.match(dl.suggestedFilename(), /^dealcleared-[a-z0-9_-]+-step[1-4]\.txt$/);
-      const file = await dl.path();
-      await front(to);
-      if (n++ % 2 === 0) {
-        await to.page.setInputFiles('#in-file', file);
+    await T(`${at} the system share sheet carries every message; the button is not shown where there is none`, async () => {
+      const l = newLog();
+      const [a, b] = await pair(l, { share: true });
+      const route = async (from, to) => {
+        await front(from);
+        assert.strictEqual(await from.page.isVisible('#out-share'), true);
+        await from.press('#out-share');
+        const shared = await from.page.evaluate(() => /** @type {any} */ (window).__shared);
+        assert.deepStrictEqual(shared, { title: 'DealCleared check', text: await out(from) });
+        await deliver(to, shared.text);
+      };
+      assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'example.org', route })).slice(0, 2), ['Different', 'Different']);
+      const [c] = [await newParty(browser, 'C', l, NEUTRAL, size, { share: false })];
+      await start(c, 'example.com');
+      assert.strictEqual(await c.page.evaluate(() => typeof navigator.share), 'undefined');
+      assert.strictEqual(await c.page.isVisible('#out-share'), false);
+      for (const id of ['out-copy', 'out-email', 'out-link', 'out-qr', 'out-file']) assert.strictEqual(await c.page.isVisible('#' + id), true, id);
+      await c.context.close();
+      await done(l, a, b);
+    });
+
+    await T(`${at} Email: a mailto: address with the subject and the whole message, for all four messages`, async () => {
+      const l = newLog();
+      const [a, b] = await pair(l);
+      let n = 0;
+      const route = async (from, to, step) => {
+        await front(from);
+        await from.press('#out-email');
+        const opened = await from.page.evaluate(() => /** @type {any} */ (window).__opened);
+        const m = /^mailto:\?subject=([^&]*)&body=(.*)$/.exec(opened[opened.length - 1]);
+        assert.ok(m, opened[opened.length - 1]);
+        assert.strictEqual(decodeURIComponent(m[1]), 'DealCleared check: your turn');
+        const body = decodeURIComponent(m[2]);
+        assert.match(
+          body,
+          step === 1
+            ? /^Here is my DealCleared check message\. Open dealcleared\.com\/match, choose "I've received a check" and paste everything below\.\n\n/
+            : /^Here is my DealCleared check message\. Open dealcleared\.com\/match in the check you have open and paste everything below\.\n\n/
+        );
+        assert.ok(body.includes(await out(from)));
+        assert.ok(!/example\.(com|org)/.test(body), 'the buyer is never in an email');
+        assert.ok(opened[opened.length - 1].length < 2000, 'short enough for mail apps');
+        n++;
+        await deliver(to, body); // the person pastes the whole email text
+      };
+      assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'example.com', route })).slice(0, 2), ['Same', 'Same']);
+      assert.strictEqual(n, 4);
+      await done(l, a, b);
+    });
+
+    await T(`${at} share link: opens the invite in a new tab, continues in the open check, and never stays in the address bar`, async () => {
+      const l = newLog();
+      const a = await newParty(browser, 'A', l, NEUTRAL, size, { clipboard: canClip });
+      const copyLink = async (from) => {
+        await front(from);
+        const link = await linkOf(from);
+        assert.ok(link.startsWith(LINK_BASE) && /^[A-Za-z0-9_-]+$/.test(link.slice(LINK_BASE.length)));
+        assert.ok(link.length < 700, `a link is ${link.length} characters`);
+        assert.strictEqual(await from.page.isVisible('#out-link'), true, 'a link is offered for every message');
+        await from.press('#out-link');
+        await from.page.waitForFunction(() => /link/i.test(document.querySelector('#toast').textContent));
+        if (canClip) assert.strictEqual(await from.page.evaluate(() => navigator.clipboard.readText()), link);
+        return link;
+      };
+      let b;
+      const openInvite = async (from) => {
+        const link = await copyLink(from);
+        b = await newParty(browser, 'B', l, NEUTRAL, size, { hash: link.slice(link.indexOf('#')), clipboard: canClip });
+        assert.strictEqual(await b.page.evaluate(() => location.hash), '', 'the fragment is taken out of the address bar at once');
+        assert.ok(!(await b.page.evaluate(() => location.href)).includes('#'));
+        assert.strictEqual(await b.page.evaluate(() => history.length), await from.page.evaluate(() => history.length), 'no history entry was added');
+        await visible(b, '#view-link');
+        assert.strictEqual(await text(b, '#h-link'), 'You have received a check');
+        assert.match(await text(b, '#link-text'), /^Someone sent you the invite for check [a-z]+-[a-z]+-[a-z]+-\d{2}\.$/);
+        await b.press('#link-use');
+        return b;
+      };
+      const route = async (from, to, step) => {
+        const link = await copyLink(from);
+        await front(to);
+        if (step === 3) {
+          await deliver(to, 'Here you go: ' + link); // the link pasted as text, as it arrives in a chat
+        } else {
+          await to.page.evaluate((h) => {
+            location.hash = h;
+          }, link.slice(link.indexOf('#')));
+          await to.page.waitForFunction(() => !location.href.includes('#'));
+        }
+      };
+      assert.deepStrictEqual((await check(a, null, { domainA: 'example.com', domainB: 'example.com', route, openInvite })).slice(0, 2), ['Same', 'Same']);
+      await done(l, a, b);
+    });
+
+    await T(`${at} QR code: every message drawn on the page decodes to its link, and the page reads it back from a picture`, async () => {
+      const l = newLog();
+      const [a, b] = await pair(l);
+      const route = async (from, to, step) => {
+        await front(from);
+        await from.press('#out-qr');
+        await visible(from, '#out-qr-box');
+        assert.strictEqual(await from.page.getAttribute('#out-qr', 'aria-expanded'), 'true');
+        assert.strictEqual(await decodeShownQr(from), await linkOf(from), 'an independent decoder reads the link from the code');
+        await assertLayout(from.page, `${at} QR`);
+        const shot = await from.page.locator('#out-qr-svg').screenshot(); // what a camera or a screenshot would hold
+        await front(to);
+        await visible(to, '#view-paste');
+        if (step === 2) await dropFile(to, 'photo.png', 'image/png', shot);
+        else await to.page.setInputFiles(step === 3 ? '#in-file' : '#in-photo', { name: 'photo.png', mimeType: 'image/png', buffer: shot });
+      };
+      assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'EXAMPLE.com', route })).slice(0, 2), ['Same', 'Same']);
+      await done(l, a, b);
+    });
+
+    await T(`${at} QR code by camera: the page opens the camera, reads the code on the device and closes the camera`, async () => {
+      const l = newLog();
+      // Party A is played here in Node with the same core, so that its invite can be put in front of the camera.
+      const th = await themis();
+      const ref = core.generateDealRef();
+      const A = new core.Session({ role: 'initiator', dealRef: ref, canonicalSecret: 'domain:example.com', createComparator: th.createComparator });
+      const invite = core.formatChatMessage({ block: await A.start(), commitmentLine: (await core.createCommitment(ref, 'domain:example.com')).line });
+      const film = path.join(tmp, `invite-${size.touch ? 'phone' : 'desktop'}.y4m`);
+      qrVideo(LINK_BASE + core.messageToFragment(invite), film);
+      let cam = null;
+      let b;
+      if (engine === 'chromium') {
+        cam = await playwright.chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${film}`] });
+        b = await newParty(cam, 'B', l, NEUTRAL, size, { camera: true });
+      } else if (engine === 'firefox') {
+        cam = await playwright.firefox.launch({ firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true } });
+        b = await newParty(cam, 'B', l, NEUTRAL, size);
       } else {
-        const content = fs.readFileSync(file, 'utf8');
-        const dt = await to.page.evaluateHandle((c) => {
-          const d = new DataTransfer();
-          d.items.add(new File([c], 'message.txt', { type: 'text/plain' }));
-          return d;
-        }, content);
-        await to.page.dispatchEvent('#drop', 'drop', { dataTransfer: dt });
+        b = await newParty(browser, 'B', l, NEUTRAL, size);
       }
-    };
-    assert.deepStrictEqual(await check(a, b, { domainA: 'example.com', domainB: 'example.org', route: viaFile }), ['Different', 'Different']);
-    assert.deepStrictEqual(flog.errors, []);
-    assert.strictEqual(flog.requests.length, 0);
-    await a.context.close();
-    await b.context.close();
-  });
+      try {
+        await b.press('#go-receive');
+        assert.strictEqual(await b.page.isVisible('#in-scan'), true);
+        await b.press('#in-scan');
+        if (engine === 'chromium') {
+          // The film shows the invite: the page reads it, moves on, and lets the camera go.
+          await visible(b, '#view-entry');
+          assert.strictEqual(await text(b, '#entry-note'), `This is a new check: ${ref.toLowerCase()}.`);
+          assert.strictEqual(await b.page.locator('video').count(), 0, 'the camera view is removed');
+        } else if (engine === 'firefox') {
+          // Firefox's test camera shows a moving pattern, not a code: the camera opens, finds nothing, and Stop closes it.
+          await visible(b, '#scan-box');
+          await b.page.waitForFunction(() => {
+            const v = document.querySelector('video');
+            return v && v.readyState >= 2 && v.videoWidth > 0;
+          });
+          await assertLayout(b.page, `${at} camera`);
+          await b.press('#scan-stop');
+          assert.strictEqual(await b.page.locator('video').count(), 0);
+          assert.strictEqual(await b.page.isVisible('#scan-box'), false);
+          await b.page.setInputFiles('#in-photo', { name: 'invite.png', mimeType: 'image/png', buffer: qrPng(LINK_BASE + core.messageToFragment(invite)) });
+          await visible(b, '#view-entry');
+        } else {
+          // No camera in this engine's test build: the page says so in plain words and offers the photo route.
+          await b.page.waitForFunction(() => /camera/i.test(document.querySelector('#toast').textContent) || !document.querySelector('#scan-box').hidden);
+          if (await b.page.isVisible('#scan-box')) await b.press('#scan-stop');
+          else assert.match(await text(b, '#toast'), /Use "QR code from a photo" instead\.$/);
+          await b.page.setInputFiles('#in-photo', { name: 'invite.png', mimeType: 'image/png', buffer: qrPng(LINK_BASE + core.messageToFragment(invite)) });
+          await visible(b, '#view-entry');
+        }
+        await enter(b, 'https://example.com/');
+        await heading(b, 'Send your reply');
+        const r3 = await A.receive((await core.parseChatMessage(await out(b))).block);
+        await deliver(b, core.formatChatMessage({ block: r3.outgoing }));
+        await visible(b, '#view-result');
+        const r5 = await A.receive((await core.parseChatMessage(await out(b))).block);
+        assert.deepStrictEqual([r5.result, await text(b, '#result-value')], ['same', 'Same']);
+        assert.strictEqual(await A.checkCode(), await text(b, '#check-code'));
+        await done(l, b);
+      } finally {
+        if (cam) await cam.close();
+      }
+    });
+
+    await T(`${at} file: save each message as a file, then open it or drop it anywhere on the other page`, async () => {
+      const l = newLog();
+      const [a, b] = await pair(l);
+      const route = async (from, to, step) => {
+        await front(from);
+        const [dl] = await Promise.all([from.page.waitForEvent('download'), from.press('#out-file')]);
+        assert.match(dl.suggestedFilename(), new RegExp(`^dealcleared-[a-z]+-[a-z]+-[a-z]+-\\d\\d-step${step}\\.txt$`));
+        const file = await dl.path();
+        assert.strictEqual(fs.readFileSync(file, 'utf8'), (await out(from)) + '\n');
+        await front(to);
+        await visible(to, '#view-paste');
+        if (step % 2 === 1) await to.page.setInputFiles('#in-file', file);
+        else await dropFile(to, dl.suggestedFilename(), 'text/plain', fs.readFileSync(file));
+      };
+      assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'example.org', route })).slice(0, 2), ['Different', 'Different']);
+      await done(l, a, b);
+    });
+  }
+
+  /* ------------------------------------------------------- the rest */
 
   await T('"Cancel" leaves no entry anywhere in the page or its storage, in website and list mode', async () => {
     const { a } = parties;
@@ -534,7 +1082,10 @@ async function runEngine(engine, browser) {
     await a.page.selectOption('#field-sector', 'media');
     await a.page.selectOption('#field-size', '1000+');
     await a.page.click('#entry-check');
-    assert.match(await a.page.textContent('#readback-value'), /media/);
+    assert.match(await text(a, '#readback-value'), /media/);
+    await a.page.click('#entry-confirm');
+    await heading(a, 'Send the invite');
+    assert.match(await out(a), /\nDEALCLEARED-KIND\|LIST\|[0-9a-f]{16}\n/);
     await a.page.click('#reset');
     await a.page.uncheck('#use-list');
     assert.strictEqual(await a.page.locator('#fields-selects select').count(), 0, 'list choices must be removed');
@@ -542,11 +1093,15 @@ async function runEngine(engine, browser) {
       const values = [...document.querySelectorAll('input, textarea, select')]
         .filter((el) => el.id !== 'schema-json')
         .map((el) => /** @type {HTMLInputElement} */ (el).value);
-      return { text: document.body.innerText, values: values.join('\n'), storage: JSON.stringify(Object.assign({}, localStorage)) };
+      return { text: document.body.innerText, values: values.join('\n'), storage: JSON.stringify(Object.assign({}, localStorage, sessionStorage)) };
     });
-    for (const where of ['text', 'values', 'storage']) {
-      assert.ok(!/example\.(com|org)|\bmedia\b|1000\+/.test(left[where]), `entry left in ${where}`);
+    for (const where of ['values', 'storage']) {
+      assert.ok(!/example\.(com|org)|\bmedia\b|1000\+|north/.test(left[where]), `entry left in ${where}`);
     }
+    assert.ok(!/example\.(com|org)|\bmedia\b|1000\+|DEALCLEARED\|v1|COMMIT-V1\|[A-Z]/.test(left.text.replace(/like example\.com/g, '')), 'entry or message left in the page');
+    assert.match(left.storage, /^\{"dealcleared-match\.runs\.v1":/, 'only the run counter is stored');
+    assert.deepStrictEqual(Object.keys(JSON.parse(left.storage)), ['dealcleared-match.runs.v1']);
+    log.dialogs.length = 0;
   });
 
   await T('no network requests were made by either party', async () => {
@@ -595,112 +1150,207 @@ async function runEngine(engine, browser) {
     assert.deepStrictEqual(escaped(), [], 'every attempted request must be blocked by the CSP');
   });
 
-  await T('the Ellul Solutions build runs the same check: Same, matching codes, no requests', async () => {
+  await T('offline: with the network switched off, a whole check runs from the file, QR code included', async () => {
+    const l = newLog();
+    const a = await newParty(browser, 'A', l, NEUTRAL);
+    const b = await newParty(browser, 'B', l, NEUTRAL);
+    await a.context.setOffline(true);
+    await b.context.setOffline(true);
+    const route = async (from, to) => {
+      await front(from);
+      await from.press('#out-qr');
+      const shot = await from.page.locator('#out-qr-svg').screenshot();
+      await front(to);
+      await to.page.setInputFiles('#in-photo', { name: 'photo.png', mimeType: 'image/png', buffer: shot });
+    };
+    assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'example.com', route })).slice(0, 2), ['Same', 'Same']);
+    await done(l, a, b);
+  });
+
+  await T('the second theme runs the same check: Same, matching codes, its own font, no requests', async () => {
     const elog = newLog();
     const a = await newParty(browser, 'A', elog, ELLUL);
     const b = await newParty(browser, 'B', elog, ELLUL);
-    assert.deepStrictEqual(await check(a, b, { domainA: 'example.com', domainB: 'EXAMPLE.com/x' }), ['Same', 'Same']);
+    assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'EXAMPLE.com/x' })).slice(0, 2), ['Same', 'Same']);
     assert.strictEqual(await a.page.evaluate(() => document.fonts.check('16px "Source Sans 3"')), true, 'embedded font available');
-    assert.strictEqual(elog.requests.length, 0);
-    assert.deepStrictEqual(elog.errors, []);
-    await a.context.close();
-    await b.context.close();
+    const n = await newParty(browser, 'N', elog, NEUTRAL);
+    assert.strictEqual(await n.page.evaluate(() => document.fonts.check('16px "Geist"')), true, 'embedded font available');
+    assert.ok(!/ellul/i.test(await n.page.content()), 'the neutral page names no other brand');
+    await done(elog, a, b, n);
   });
 
-  await T('both themes fit phone (390px) and desktop (1280px) widths at every step', async () => {
+  await T('both themes fit 390px and 1280px at every step, with the QR code, the message and Details open', async () => {
     for (const file of [NEUTRAL, ELLUL]) {
-      for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+      for (const size of SIZES(engine)) {
         const vlog = newLog();
-        const a = await newParty(browser, 'A', vlog, file, viewport);
-        const b = await newParty(browser, 'B', vlog, file, viewport);
-        const label = `${file} @${viewport.width}`;
+        const a = await newParty(browser, 'A', vlog, file, size);
+        const b = await newParty(browser, 'B', vlog, file, size);
+        const label = `${file} @${size.id}`;
         await assertLayout(a.page, label + ' start');
         const layoutRoute = async (from, to) => {
-          await from.page.click('#out-qr');
+          await front(from);
+          await from.press('#out-qr');
+          await from.press('#out-raw summary');
           await assertLayout(from.page, label + ' send');
-          await deliver(to, await out(from));
+          const m = await out(from);
+          await front(to);
+          await assertLayout(to.page, label + ' receive');
+          await deliver(to, m);
         };
-        await check(a, b, { domainA: 'a-rather-long-subdomain-name.example.com', domainB: 'example.com', route: layoutRoute });
+        await check(a, b, { domainA: 'a-rather-long-subdomain-name-for-a-buyer.example.com', domainB: 'example.com', route: layoutRoute });
         await assertLayout(a.page, label + ' result');
         await assertLayout(b.page, label + ' result (B)');
-        assert.deepStrictEqual(vlog.errors, []);
-        await a.context.close();
-        await b.context.close();
+        await front(a);
+        await a.press('#details summary');
+        await assertLayout(a.page, label + ' details');
+        await done(vlog, a, b);
       }
     }
   });
 
-  await T('a full check on a phone (touch, mobile profile) gives Same with matching codes', async () => {
-    const plog = newLog();
-    const a = await newParty(browser, 'A', plog, NEUTRAL, undefined, PHONE[engine]);
-    const b = await newParty(browser, 'B', plog, NEUTRAL, undefined, PHONE[engine]);
-    const tapEnter = async (p, domain) => {
-      await visible(p, '#view-entry');
-      await p.page.tap('#domain');
-      await p.page.fill('#domain', domain);
-      await p.page.tap('#entry-check');
-      await visible(p, '#view-confirm');
-      await p.page.tap('#entry-confirm');
-    };
-    await front(a);
-    await a.page.tap('#go-start');
-    await tapEnter(a, 'example.com');
-    await assertLayout(a.page, `${engine} phone A`);
-    const tapDeliver = async (p, text) => {
-      await front(p);
-      await visible(p, '#view-paste');
-      await p.page.tap('#in-msg');
-      await p.page.fill('#in-msg', text);
-    };
-    await front(b);
-    await b.page.tap('#go-receive');
-    await tapDeliver(b, await out(a));
-    await tapEnter(b, 'example.com');
-    await b.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send your reply');
-    await tapDeliver(a, await out(b));
-    await a.page.waitForFunction(() => document.querySelector('#h-send').textContent === 'Send this back');
-    await tapDeliver(b, await out(a));
-    await visible(b, '#view-result');
-    await tapDeliver(a, await out(b));
-    await visible(a, '#view-result');
-    assert.strictEqual(await a.page.textContent('#result-value'), 'Same');
-    assert.strictEqual(await a.page.textContent('#check-code'), await b.page.textContent('#check-code'));
-    await assertLayout(a.page, `${engine} phone result`);
-    assert.deepStrictEqual(plog.errors, []);
-    assert.strictEqual(plog.requests.length, 0);
-    await a.context.close();
-    await b.context.close();
-  });
-
-  await T('every control has an accessible name, and the two choices are reached by keyboard', async () => {
+  await T('every control has an accessible name, errors are announced, and a whole check can be done by keyboard alone', async () => {
     for (const file of [NEUTRAL, ELLUL]) {
-      const p = await newParty(browser, 'K', newLog(), file);
-      const unnamed = await p.page.evaluate(() => {
+      const klog = newLog();
+      const a = await newParty(browser, 'A', klog, file);
+      const b = await newParty(browser, 'B', klog, file);
+      const unnamed = await a.page.evaluate(() => {
         const o = [];
-        for (const el of document.querySelectorAll('input, textarea, select, button')) {
+        for (const el of document.querySelectorAll('input, textarea, select, button, summary, svg[role="img"]')) {
           const e = /** @type {HTMLInputElement} */ (el);
-          const named = (e.labels && e.labels.length > 0) || e.getAttribute('aria-label') || (el.tagName === 'BUTTON' && el.textContent.trim()) || el.id === 'out-email';
-          if (!named) o.push(el.id || el.outerHTML.slice(0, 60));
+          const named = (e.labels && e.labels.length > 0 && e.labels[0].textContent.trim()) || el.getAttribute('aria-label') || (/^(BUTTON|SUMMARY)$/.test(el.tagName) && el.textContent.trim());
+          // Buttons whose words are filled in when their step is reached.
+          if (!named && !['out-copy', 'in-error-action'].includes(el.id)) o.push(el.id || el.outerHTML.slice(0, 60));
         }
+        for (const id of ['entry-error', 'in-error-box', 'home-error', 'codes-warn']) if (document.getElementById(id).getAttribute('role') !== 'alert') o.push(id + ' is not an alert');
+        for (const id of ['lib-status', 'progress-text', 'result-value', 'toast']) if (document.getElementById(id).getAttribute('role') !== 'status') o.push(id + ' is not a status');
+        if (document.documentElement.lang !== 'en-GB') o.push('lang');
         return o;
       });
-      assert.deepStrictEqual(unnamed, [], `${file}: controls without a label`);
-      await front(p);
-      await p.page.click('#h-home');
-      const seen = [];
-      for (let i = 0; i < 6; i++) {
-        await p.page.keyboard.press('Tab');
-        seen.push(await p.page.evaluate(() => document.activeElement && document.activeElement.id));
+      assert.deepStrictEqual(unnamed, [], `${file}: controls without a name or role`);
+      const focus = (p) => p.page.evaluate(() => document.activeElement && document.activeElement.id);
+      const tabTo = async (p, id) => {
+        for (let i = 0; i < 40; i++) {
+          if ((await focus(p)) === id) return;
+          await p.page.keyboard.press('Tab');
+        }
+        assert.fail(`${file}: ${id} was not reached with Tab`);
+      };
+      const key = (p, k) => p.page.keyboard.press(k);
+      // A: the first choice has the focus; Enter, type, Enter, Enter.
+      await front(a);
+      assert.strictEqual(await focus(a), 'go-start');
+      await key(a, 'Enter');
+      await a.page.waitForFunction(() => document.activeElement.id === 'domain');
+      await a.page.keyboard.type('example.com');
+      await key(a, 'Enter');
+      await a.page.waitForFunction(() => document.activeElement.id === 'entry-confirm');
+      await key(a, 'Enter');
+      await heading(a, 'Send the invite');
+      await a.page.waitForFunction(() => document.activeElement.id === 'out-copy');
+      assert.notStrictEqual(await text(a, '#out-copy'), '');
+      // B: Tab to the second choice; the box has the focus; the message goes in with the keyboard.
+      await front(b);
+      await tabTo(b, 'go-receive');
+      await key(b, 'Enter');
+      await b.page.waitForFunction(() => document.activeElement.id === 'in-msg');
+      await b.page.keyboard.insertText(await out(a));
+      await b.page.waitForFunction(() => document.activeElement.id === 'domain');
+      await b.page.keyboard.type('example.com');
+      await key(b, 'Enter');
+      await b.page.waitForFunction(() => document.activeElement.id === 'entry-confirm');
+      await key(b, 'Enter');
+      await heading(b, 'Send your reply');
+      for (const [from, to] of [[b, a], [a, b], [b, a]]) {
+        const m = await out(from);
+        await front(to);
+        await tabTo(to, 'in-msg');
+        const was = await out(to);
+        await to.page.keyboard.insertText(m);
+        await to.page.waitForFunction((x) => /** @type {HTMLTextAreaElement} */ (document.querySelector('#out-msg')).value !== x || !document.querySelector('#view-result').hidden, was);
       }
-      assert.ok(seen.includes('go-start') && seen.includes('go-receive'), `${file}: choices not reachable by Tab: ${seen.join(',')}`);
-      // Ctrl/Cmd+Enter continues from the paste box.
-      await p.page.click('#go-receive');
-      await p.page.fill('#in-msg', 'nonsense');
-      await p.page.press('#in-msg', engine === 'webkit' ? 'Meta+Enter' : 'Control+Enter');
-      assert.match(await p.page.textContent('#in-error'), /not a DealCleared message/);
-      await p.context.close();
+      await visible(a, '#view-result');
+      await a.page.waitForFunction(() => document.activeElement.id === 'result-value');
+      assert.deepStrictEqual([await text(a, '#result-value'), await text(b, '#result-value')], ['Same', 'Same']);
+      // An error takes the focus to its one button; Ctrl/Cmd+Enter continues from the box.
+      await front(b);
+      await b.page.click('#new-check');
+      await b.page.click('#go-receive');
+      await b.page.keyboard.type('nonsense');
+      await key(b, engine === 'webkit' ? 'Meta+Enter' : 'Control+Enter');
+      await visible(b, '#in-error-box');
+      assert.match(await text(b, '#in-error'), /not a DealCleared message/);
+      assert.strictEqual(await focus(b), 'in-error-action');
+      // Every focusable control shows a focus ring.
+      await tabTo(b, 'in-scan');
+      const ring = await b.page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+      assert.notStrictEqual(ring, 'none');
+      await done(klog, a, b);
     }
   });
+
+  await T('the colours measured in the page meet WCAG AA at every state, in both themes and both colour schemes', async () => {
+    let total = 0;
+    for (const file of [NEUTRAL, ELLUL]) {
+      for (const colorScheme of ['light', 'dark']) {
+        for (const size of SIZES(engine)) {
+          const clog = newLog();
+          const mk = (n) => newParty(browser, n, clog, file, size, { context: { colorScheme }, share: true });
+          const a = await mk('A');
+          const b = await mk('B');
+          const label = `${file} ${colorScheme} @${size.id}`;
+          const measure = async (p, state) => {
+            const r = await contrastFailures(p.page);
+            assert.deepStrictEqual(r.bad, [], `${label}, ${state}`);
+            assert.ok(r.measured >= 5, `${label}, ${state}: only ${r.measured} texts measured`);
+            total += r.measured;
+          };
+          if (file === NEUTRAL) {
+            const bg = await a.page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+            assert.strictEqual(bg, colorScheme === 'dark' ? 'rgb(11, 13, 16)' : 'rgb(245, 244, 239)', 'ink in the dark, paper in the light');
+          }
+          await measure(a, 'first screen');
+          await front(a);
+          await a.press('#go-start');
+          await a.page.fill('#domain', 'someone@example.com');
+          await a.press('#entry-check');
+          await measure(a, 'entry with an error');
+          await a.page.fill('#domain', 'social.example/buyer');
+          await a.press('#entry-check');
+          await measure(a, 'read-back with a warning');
+          await a.press('#entry-confirm');
+          await heading(a, 'Send the invite');
+          await a.press('#out-qr');
+          await a.press('#out-raw summary');
+          await a.page.fill('#in-msg', 'nonsense');
+          await a.press('#in-submit');
+          await visible(a, '#in-error-box');
+          await a.press('#out-copy');
+          await measure(a, 'send and receive, QR code, an error and a notice');
+          await a.press('#in-error-action');
+          await a.press('#reset');
+          clog.dialogs.length = 0;
+          for (const [x, y, want] of [['example.com', 'example.com', 'Same'], ['example.com', 'example.org', 'Different']]) {
+            const r = await check(a, b, { domainA: x, domainB: y });
+            assert.strictEqual(r[0], want);
+            for (const p of [a, b]) {
+              await front(p);
+              await p.press('#codes-match');
+              await measure(p, `${want}, codes match`);
+              await p.press('#codes-differ');
+              await p.press('#details summary');
+              await measure(p, `${want}, codes differ, Details open`);
+              await p.press('#details summary');
+              await p.press('#new-check');
+            }
+          }
+          await done(clog, a, b);
+        }
+      }
+    }
+    assert.ok(total > 2000, `only ${total} texts were measured in all`);
+  });
+
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 (async () => {
