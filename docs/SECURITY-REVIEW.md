@@ -170,3 +170,63 @@ These were not done here, and why:
   repository.
 - **Publishing `dealcleared-match-mcp` to npm:** this needs the owner's npm account, and it is an
   outward action for the owner to take.
+
+## 6. The one-message flow, sharing and receiving (1.2.0)
+
+Version 1.2.0 changed how a person uses the page, not the comparison. This section records what
+changed, what was found while building it, and what has **not** been independently reviewed.
+
+**Status: built and tested by its builder. No independent review or red team has looked at 1.2.0
+yet.** Sections 1 to 5 describe earlier versions. The acceptance criteria in `docs/ACCEPTANCE.md`
+are to be judged against this version by a session that did not build it.
+
+### 6.1 What changed
+
+- Two buttons, "Start a check" and "I've received a check". The deal reference is generated
+  (three random words and two digits) and never typed.
+- One message per step, carrying the block and, on steps 1 and 2, the sender's sealed fingerprint.
+  The page reads the step from whatever comes in.
+- Six ways to send (copy, share sheet, email, link, QR code, file) and four to receive (paste,
+  file, link, QR code by camera or from a photo).
+- A second third-party code file, jsQR 1.4.0, vendored and hash-pinned, to read QR codes.
+- The result large, with its check code; everything technical under Details.
+- The neutral theme's colours: ink, paper, signal lime and deep teal, nothing pastel.
+
+### 6.2 What this changes in the threat model
+
+| Change | Effect | Where it is stated or tested |
+|---|---|---|
+| The page makes the reference, so anyone can open a new check. | The per-reference run limit no longer bounds how many guesses a determined party can ask you to take part in. Each still needs you live, and each arrives as a new invite that says it is a new check. | README "What it cannot prevent"; SECURITY, not protected 1. |
+| Fingerprints travel inside messages 1 and 2. | They are exchanged before either side can learn the result (the responder learns it from message 3). A message 1 or 2 without a fingerprint for the same reference is refused. | `flow.test.js`. |
+| The proof file is no longer forced on the person. | Someone who does not press "Download my proof file" cannot prove their entry later. | README; SECURITY, not protected 2. |
+| Share links. | The message is in the fragment, which is not sent to a server; the page removes it from the address bar and the history entry first, and makes no request. | SECURITY 6; browser test "share link"; `flow.test.js`. |
+| Input now arrives from files, links, pictures and a camera. | One entry point, size caps, strict link decoding, the same strict parser, text never written as markup. | SECURITY 8; `flow.test.js` "anything brought in is treated as hostile"; browser test "hostile input is only ever text". |
+| The camera. | Video only, on demand, read on the device, nothing kept, released when done. | SECURITY 9; browser test "QR code by camera". |
+| More third-party code (jsQR, about 250 KB of JavaScript). | Pinned by hash, checked to contain no network API, `eval` or access to the page; the policy would block a connection anyway. It does parse hostile pictures, and has not been fuzzed by us. | `build.test.js`, `no-network.test.js`; listed below as not reviewed. |
+
+### 6.3 Found and fixed while building
+
+| # | Finding | Severity | Fix | Test |
+|---|---|---|---|---|
+| 6.3.1 | Pressing Enter in the buyer box moved to the read-back, and the same key press then pressed "Yes, that is right": the entry was confirmed without being seen. (Present before 1.2.0 too; the keyboard was never tested through a whole check.) | Medium | The key press is consumed. | Browser test: a whole check by keyboard alone. |
+| 6.3.2 | A file dropped on the page outside the box made the browser open the file in place of the page, losing the check. | Medium | Drops anywhere on the page are handled by the page. | Browser tests "file" and "QR code" (dropped on the body). |
+| 6.3.3 | A notice ("Step 2 of 4 received.") was drawn over the QR code, so the code could not be read while it showed. | Low | Opening the QR code hides the notice, and notices move to the top of the screen while a QR code is open. | Browser test "QR code", phone size. |
+| 6.3.4 | A QR code that could not be read from a picture at one size could be read at another (about 1 in 12 screenshots at 4 pixels per module). | Low | A picture is read at up to five sizes; the camera alternates between two. | Browser tests "QR code" and "offline". |
+| 6.3.5 | The first link format (the message text, base64url) gave QR codes of version 21. | Low | Links pack the message as bytes: versions 8 to 16. | `flow.test.js`. |
+| 6.3.6 | A message of an earlier run of the same check was refused with wording about "blocks" and "runs". | Low | "That message is from an earlier try of this check." | Browser test "wrong messages are refused in plain words". |
+| 6.3.7 | The README published SHA-256 values of an older build, so the test that requires them failed. | Low | The README was rewritten for this version and carries the current values. | `build.test.js`. |
+| 6.3.8 | Two assertions in the old browser test could not fail (a `.catch` that swallowed a whole check, and a pattern that matches anything). | Low | Replaced by the new tests. | The browser test's exact count per engine. |
+
+### 6.4 Not tested, not reviewed
+
+- **Firefox and WebKit** were not run for this version: only Chromium was installed where it was
+  built. The browser test is written for all three and requires all three by default.
+- **The camera on a physical device**, and in any engine other than Chromium's test camera.
+- **Physical phones**, the branded browser apps, and real share sheets and mail apps.
+- **A non-technical user** has not walked through this version (section 5.3 was the old flow).
+- **jsQR against hostile pictures.** It is pinned and cannot reach the network or the page's data,
+  but its parsing of crafted images has not been fuzzed here.
+- **The local MCP server against the page.** The MCP tools still take the fingerprint and the block
+  as separate text; the page now sends and expects them in one message. Each side's text contains
+  what the other needs, but a check between the page and the MCP server is not tested.
+- **The hosted copy** (section 5.2) is still to be checked once it serves this version.

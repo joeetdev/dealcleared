@@ -12,7 +12,8 @@ happened, and how to reproduce it.
 
 ## What DealCleared Match is for
 
-Two parties, A (who starts) and B, each hold a secret (an *entry*) for an agreed deal reference.
+Two parties, A (who starts) and B, each hold a secret (an *entry*). A's page makes a random deal
+reference (three words and two digits) that names the check and travels in the invite.
 They want to learn whether their entries are equal, and nothing more, without a trusted third party
 and without any server.
 
@@ -23,7 +24,8 @@ and without any server.
 | Who | Trusted for | Not trusted for |
 |---|---|---|
 | The other party | Taking part in the run | Their entry being honest; finishing the run; keeping to the run limit |
-| The chat app | Connecting you to the right person | Confidentiality or integrity of the blocks |
+| The chat app, mail app, share sheet or anything else that carries a message | Connecting you to the right person | Confidentiality or integrity of the messages |
+| Anything pasted, dropped, opened, scanned or arriving in a link | Nothing | Being a message at all: it is treated as hostile input |
 | Whoever hosts the page (including dealcleared.com/match) | Nothing, if you check the SHA-256 and open it locally | Serving the published file, if you use a hosted copy unchecked |
 | Your own browser and computer | Running the page as written; keeping your entry private | |
 
@@ -53,14 +55,40 @@ and without any server.
    inline script and style allowed only by SHA-256 hash) means the browser blocks any attempt. Each
    theme also allows `font-src data:` for its embedded, hash-pinned font; nothing else may use a
    `data:` URL. The tests confirm this statically, against the policy of both release files, and by
-   running each released script with all network functions trapped.
-7. **Supply chain.** No third-party packages in any release file. The only third-party code is
-   wasm-themis 0.15.0, vendored unchanged with pinned SHA-256s (`vendor/README.md`); the only other
-   third-party file is the Source Sans 3 font in the Ellul Solutions theme, also vendored unchanged
-   and hash-pinned. The page checks the WebAssembly hash before running it. Both release files are
+   running each released script with all network functions trapped. The browser test requires zero
+   requests on every sending and receiving route. The routes themselves are not connections made by
+   the page: Copy uses the clipboard; Share and Email hand the text to the device's share sheet or
+   mail app (a `mailto:` address; the page refuses to open any address that is not `mailto:` or a
+   `blob:` file it has just made); a link is only ever put on the clipboard or drawn as a QR code;
+   a file is a local download; the camera is a device, read on the device.
+   **Share links.** A link is `https://dealcleared.com/match#m=…`. Browsers do not send the part
+   after `#` to any server. The page reads it, then removes it from the address bar and from that
+   history entry before doing anything else, and makes no request. A link holds what a message
+   holds (a step of the comparison and, on steps 1 and 2, a sealed fingerprint), never an entry.
+7. **Supply chain.** Nothing is installed or downloaded to make a release file. The third-party
+   code is wasm-themis 0.15.0 (the comparison) and jsQR 1.4.0 (reads QR codes from pixels; it has no
+   network code, which a test checks), each vendored unchanged with pinned SHA-256s
+   (`vendor/README.md`). The other third-party files are the two embedded fonts, Geist and Source
+   Sans 3, vendored unchanged and hash-pinned. The build refuses to run if any vendored file differs
+   from its pin. The page checks the WebAssembly hash before running it. Both release files are
    reproducible byte for byte, and their SHA-256s are published. Development tools (TypeScript and
    ESLint) are pinned in `package-lock.json` and never enter a release file.
-8. **Themes cannot change behaviour.** A theme may set only colour tokens, radius, shadow, font and
+8. **Hostile input changes nothing.** Everything brought into the page (a paste, a dropped or
+   opened file, a link, a QR code) goes through one function. Text over 8,192 characters, files
+   over 16 KB, pictures over 30 MB and link fragments over 700 characters are refused unread. A link
+   must be canonical base64url of exactly the bytes its flags imply. What is left is parsed by the
+   same strict parser as a pasted message, and only a message of the step the check is waiting for,
+   for this check and this run, moves anything on. The page writes untrusted text only as text
+   (never as markup), so a message, file, picture or link cannot add anything to the page. A link or
+   message that arrives while a check is in progress is either that check's next message, or is
+   refused in one sentence, or waits for a press: it never replaces the check silently. Leaving the
+   page mid-check asks first. The tests paste, drop, open and link markup, oversized and broken
+   input, and several hundred random links, and require the page to be unchanged afterwards.
+9. **The camera.** "Scan a QR code" asks the browser for video only, never sound, and only when
+   pressed. Frames are drawn to a canvas in memory, read by jsQR on the device, and cleared; nothing
+   is recorded, stored or sent. The camera is released when a code is read, on Stop, when the
+   receiving card closes, when the page is left, and after two minutes.
+10. **Themes cannot change behaviour.** A theme may set only colour tokens, radius, shadow, font and
    the logo slot. The build refuses anything else in a theme, and a test checks that the two release
    files are identical apart from that layer (same markup, same script byte for byte).
 
@@ -68,12 +96,18 @@ and without any server.
 
 1. **Dishonest input.** A party can enter a guess (for example, a buyer they suspect the other side
    has) instead of their real entry. No equality test can prevent this. Mitigations: each guess
-   needs a live run with the other side; one run per deal plus one agreed retry; and sealed
-   fingerprints posted before the run make the entry provable afterwards.
+   needs a live run with the other side; one run per deal reference plus one agreed retry; and
+   sealed fingerprints, exchanged inside messages 1 and 2 before either side can learn the result,
+   make the entry provable afterwards. Because the page makes the reference, anyone can start a new
+   check with a new reference: the page cannot limit how many checks someone starts with you. Each
+   one arrives as a new invite that says it is a new check, and needs you to take part.
 2. **Sealed fingerprints prove only what is opened.** A fingerprint is
    `SHA-256(LP("dealcleared-match-commit-v1") ‖ LP(deal) ‖ LP(entry) ‖ LP(32-byte random nonce))`. It is
    hiding (the nonce stops anyone guessing the entry from it) and binding (SHA-256). But:
    - a party can refuse to reveal their opening, and that refusal is itself the signal;
+   - the opening (the page calls it the proof file) exists only in the page's memory. It is saved
+     only if the person presses "Download my proof file" under Details before closing the page.
+     Someone who did not save it cannot prove their entry later;
    - the published page compares the same entry it sealed, but someone running a *modified* page
      could seal one value and compare another. Fingerprints help in a dispute between people using
      the published page; they are not a cryptographic proof that the compared value equals the
@@ -132,12 +166,20 @@ and without any server.
 - The `chk` field in each block is a copy-paste checksum, not a MAC. Integrity in transit comes
   from Secure Comparator's own proofs plus the check code compared by the two people.
 - The trap-based no-network test runs each released script's core and Themis parts in a Node `vm`
-  sandbox. The user interface is exercised by the browser test, which also
-  checks for zero requests and zero policy violations, in Chromium, Firefox and WebKit (see the
-  README's Browsers section).
+  sandbox. The user interface is exercised by the browser test, which also checks for zero requests
+  and zero policy violations on every route. For this version it was run in Chromium only; Firefox
+  and WebKit were not installed where it was built (see the README's Browsers section).
 - Normalisation of international domain names uses the browser's standard URL parser (UTS #46) for
   the punycode conversion, and a small RFC 3492 decoder (`punycodeDecodeLabel` in `src/core.js`)
   only to show the Unicode form and to refuse invalid `xn--` labels. Both sides should use a current
   browser. The read-back shows both forms.
 - Entries, nonces and openings exist only in page memory. Openings are only written to disk when the
-  user clicks "Download my opening".
+  user clicks "Download my proof file (private)" under Details.
+- A share link opened in a new tab cannot continue a check held in another tab, because a check lives
+  only in its page's memory and the pages do not talk to each other. The new tab says so and offers
+  the message to copy across.
+- Camera access from a page opened from disk (`file://`) depends on the browser. Where it is refused
+  the page says so, and reading a QR code from a photo needs no permission.
+- `Content-Security-Policy` keeps `media-src 'none'` and `img-src 'none'`: the camera view is a live
+  stream attached to an element the script creates, and a photo is decoded from the chosen file's
+  bytes; neither loads a URL.
