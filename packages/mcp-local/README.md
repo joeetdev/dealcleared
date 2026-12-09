@@ -19,7 +19,7 @@ codes and the run limit are exactly the same.
   example.com") go back to the assistant. Whoever runs your assistant (its provider, and any logs or
   memory it keeps) may therefore see your entry. If that is not acceptable for a deal, use the
   DealCleared Match page instead, where the entry never leaves your browser.
-- **The other side only ever gets** your sealed fingerprint and the four blocks. Neither reveals your
+- **The other side only ever gets** your sealed fingerprint and your blocks (two of the four). Neither reveals your
   entry. Your *opening* (which does) is written to a file on your machine and is never put in a tool
   reply, so the assistant cannot paste it by mistake.
 - **The public `dealcleared.com/mcp` never runs a match.** It is a separate, public service for
@@ -69,8 +69,15 @@ Licence: Apache-2.0, see `core/LICENSE` and `core/NOTICE` (copies of the reposit
 | `result` | **Same** or **Different**, the **check code**, both fingerprints and a record of the check. |
 | `verify_commitment` | Checks an opening (text or file path) against a posted fingerprint, for example in a dispute. |
 
-The flow is the same as in the page: agree a deal reference and who starts, `prepare`, swap sealed
-fingerprints, `start` or `respond`, pass blocks with `take_block` until it finishes, then `result`.
+The flow: agree a deal reference and who starts, `prepare`, swap sealed fingerprints, `start` or
+`respond`, pass blocks with `take_block` until it finishes, then `result`.
+
+**Against someone using the page.** Since version 1.2.0 the page makes the deal reference itself and
+puts the fingerprint and the block of steps 1 and 2 in one message. The protocol underneath is
+unchanged, so the pieces are the same: a page's message contains a `DEALCLEARED-COMMIT-V1|…` line
+(their fingerprint) and a `DEALCLEARED|v1|…` block, and the page accepts a fingerprint line followed
+by a block as one message. A check between this server and the page has **not been tested**; two
+copies of this server, and two copies of the page, have.
 **Read your check codes to each other**, ideally by phone. If they differ, treat the check as failed.
 
 ## Limits
