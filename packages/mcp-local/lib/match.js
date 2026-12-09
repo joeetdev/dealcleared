@@ -293,6 +293,9 @@ class MatchService {
     const run = { session, transport, settled: Promise.resolve(), result: null, error: null, role, checkCode: null, finishedAt: null };
     run.settled = runOverTransport(session, transport, {
       beforeFirstIncoming: async () => {
+        this.ledger.assertAllowed(deal.dealRef, { retryAgreed });
+      },
+      countRun: async () => {
         this.ledger.begin(deal.dealRef, { retryAgreed });
       },
     }).then(

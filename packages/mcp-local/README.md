@@ -84,4 +84,5 @@ addition:
   it, just as clearing browser data does for the page. The real protection is that every run needs
   the other side, live.
 - Runs in progress live in the server's memory. If the server restarts mid-run, start again with
-  `prepare` (a run is only counted once the first valid block from the other side arrives).
+  `prepare`. A run is only counted when this side is about to learn or reveal the result (block 2
+  if you started, block 3 otherwise), so an abandoned or stale exchange does not use it up.

@@ -13,13 +13,23 @@ const EXPECTED = {
   'fields.test.js': 8,
   'commitment.test.js': 10,
   'protocol.test.js': 21,
-  'run-limit.test.js': 10,
+  'run-limit.test.js': 11,
   'no-network.test.js': 8,
   'build.test.js': 9,
   'theme.test.js': 5,
   'mcp.test.js': 8,
   'api.test.js': 2,
 };
+
+// If the event loop empties before the suite reports (for example, a test awaits a promise that
+// never settles), Node would exit with code 0 having run only part of the suite. Never allow that.
+let finished = false;
+process.on('exit', (code) => {
+  if (!finished) {
+    console.log('TEST SUITE FAILED: the process exited before every test had run');
+    process.exitCode = 1;
+  } else if (code !== 0 && code !== 1) process.exitCode = 1;
+});
 
 (async () => {
   for (const f of Object.keys(EXPECTED)) {
@@ -53,6 +63,7 @@ const EXPECTED = {
   }
   const expectedTotal = Object.values(EXPECTED).reduce((a, b) => a + b, 0);
   console.log(`\ntests: ${registry.length} | passed: ${passed} | failed: ${failed} | expected: ${expectedTotal}`);
+  finished = true;
   if (failed === 0 && countProblems === 0 && passed === expectedTotal && registry.length === expectedTotal) {
     console.log(`ALL ${expectedTotal} TESTS PASSED`);
     process.exit(0);
