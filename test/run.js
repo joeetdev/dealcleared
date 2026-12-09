@@ -9,11 +9,11 @@ const path = require('path');
 const { registry, setFile } = require('./harness.js');
 
 const EXPECTED = {
-  'normalise.test.js': 14,
+  'normalise.test.js': 17,
   'fields.test.js': 8,
   'commitment.test.js': 10,
-  'protocol.test.js': 17,
-  'run-limit.test.js': 9,
+  'protocol.test.js': 21,
+  'run-limit.test.js': 10,
   'no-network.test.js': 8,
   'build.test.js': 6,
 };

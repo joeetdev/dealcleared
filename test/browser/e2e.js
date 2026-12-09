@@ -18,8 +18,8 @@ let chromium;
 try {
   ({ chromium } = require('playwright'));
 } catch (e) {
-  console.log('SKIPPED: Playwright is not installed. Install it to run the browser test.');
-  process.exit(0);
+  console.log('NOT RUN: Playwright is not installed, so the browser test did not run.');
+  process.exit(1);
 }
 
 const PAGE = 'file://' + path.resolve(__dirname, '../../index.html');
@@ -88,6 +88,9 @@ async function exchange(a, b, { retry = false } = {}) {
   await b.page.waitForSelector('#sec-result:not([hidden])');
   await pass(b, a); // 4
   await a.page.waitForSelector('#sec-result:not([hidden])');
+  const codes = [await a.page.textContent('#check-code'), await b.page.textContent('#check-code')];
+  assert.match(codes[0], /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  assert.strictEqual(codes[0], codes[1], 'both sides must show the same check code');
   return [await a.page.textContent('#result-value'), await b.page.textContent('#result-value')];
 }
 

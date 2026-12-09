@@ -43,7 +43,7 @@
     <input id="domain-1" autocomplete="off" spellcheck="false" placeholder="example.com">
     <label for="domain-2">Type it again</label>
     <input id="domain-2" autocomplete="off" spellcheck="false" placeholder="example.com">
-    <p class="hint">Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com.</p>
+    <p class="hint">Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com. Only the domain is compared, so buyers who share a website or platform domain count as the Same.</p>
   </div>
   <div id="entry-fields" hidden>
     <div id="fields-selects"></div>
@@ -62,6 +62,7 @@
   <div id="readback" class="readback" hidden>
     <p>You are checking: <strong id="readback-value"></strong></p>
     <p>for deal <strong id="readback-deal"></strong>.</p>
+    <p id="readback-note" class="note" hidden></p>
     <label class="choice"><input type="checkbox" id="readback-ok"> Yes, this is exactly what I mean to check</label>
     <button id="entry-seal" type="button" disabled>Seal it</button>
   </div>
@@ -110,6 +111,7 @@
 <section id="sec-result" aria-labelledby="h-result" hidden>
   <h2 id="h-result"><span class="num">5</span> Result</h2>
   <p id="result-value" class="result" role="status"></p>
+  <p class="checkcode">Check code: <strong id="check-code"></strong></p>
   <p id="result-explain"></p>
   <button id="record-download" type="button" class="secondary">Download a record of this check</button>
 </section>
@@ -134,7 +136,7 @@
 </section>
 
 <footer>
-  <p><strong>What this page does not do.</strong> It makes no network connections and has no server. It cannot stop the other side typing a guess instead of their real entry, but each guess needs a live run with you, runs are limited, and the sealed fingerprints make any such guess provable later.</p>
+  <p><strong>What this page does not do.</strong> It makes no network connections and has no server. It cannot stop the other side typing a guess instead of their real entry. But each guess needs a live run with you, runs are limited, and the sealed fingerprints let either side show later what it entered, if it opens its fingerprint.</p>
   <p class="small">blindmatch {{VERSION}} · cryptography: Themis Secure Comparator (wasm-themis {{THEMIS_VERSION}}, Apache-2.0, Cossack Labs) · WebAssembly SHA-256 {{THEMIS_WASM_SHA256}}</p>
 </footer>
 </main>

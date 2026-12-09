@@ -55,5 +55,4 @@ test('no third-party dependencies and no CI workflows', () => {
     assert.ok(!pkg[k] || Object.keys(pkg[k]).length === 0, `${k} must be empty`);
   }
   assert.ok(!fs.existsSync(path.join(ROOT, '.github', 'workflows')), '.github/workflows must not exist');
-  assert.ok(!fs.existsSync(path.join(ROOT, 'node_modules')) || true);
 });

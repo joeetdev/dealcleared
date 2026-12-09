@@ -48,4 +48,36 @@ class MemoryStorage {
   }
 }
 
-module.exports = { ROOT, themis, runPair, MemoryStorage };
+/**
+ * Two connected in-memory transports implementing the Transport interface, for driving
+ * runOverTransport between two parties without any UI. `intercept(step, text)` may alter blocks.
+ */
+function transportPair(intercept = (step, text) => text) {
+  const queues = { a: [], b: [] };
+  const waiters = { a: [], b: [] };
+  const errors = { a: [], b: [] };
+  const deliver = (to, text) => {
+    if (waiters[to].length) waiters[to].shift()(text);
+    else queues[to].push(text);
+  };
+  const make = (me, other) => ({
+    id: 'memory',
+    label: 'In-memory test transport',
+    async send(block, info) {
+      deliver(other, await intercept(info.step, block));
+    },
+    receive() {
+      return queues[me].length ? Promise.resolve(queues[me].shift()) : new Promise((r) => waiters[me].push(r));
+    },
+    reportError(message) {
+      errors[me].push(message);
+    },
+    close() {},
+    inject(text) {
+      deliver(me, text);
+    },
+  });
+  return { a: make('a', 'b'), b: make('b', 'a'), errors };
+}
+
+module.exports = { ROOT, themis, runPair, MemoryStorage, transportPair };

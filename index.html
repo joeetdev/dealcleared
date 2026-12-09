@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XGGsbADebMrXOC3DdFpI9frWQedBlwOW+r5z5jURs7o=' 'wasm-unsafe-eval'; style-src 'sha256-X5Xgi5H5YbrIjmM/hHNdPdPQPGehTH2YWdMXSMStAbE='; img-src 'none'; font-src 'none'; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-JAFXTzG8Ioke1/SsZer71IP15y+BImdzIGudr20f+Vs=' 'wasm-unsafe-eval'; style-src 'sha256-dTldZVoG+Bl18o90x+7QTq+tdNanH/zLsrYQ6VRrITk='; img-src 'none'; font-src 'none'; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -95,6 +95,9 @@ code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-si
 .result { font-size: 2.4rem; font-weight: 800; text-align: center; padding: 18px; border-radius: 10px; margin: 0 0 12px; }
 .result.same { color: var(--ok); background: var(--ok-bg); }
 .result.different { color: var(--bad); background: var(--bad-bg); }
+.note { margin-top: 8px !important; color: var(--text); font-size: 0.92rem; }
+.checkcode { text-align: center; font-size: 1.1rem; }
+.checkcode strong { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.05em; }
 .ok-text { color: var(--ok); font-weight: 600; }
 footer { margin-top: 24px; color: var(--muted); font-size: 0.92rem; }
 details summary { cursor: pointer; font-weight: 600; }
@@ -138,7 +141,7 @@ details summary { cursor: pointer; font-weight: 600; }
     <input id="domain-1" autocomplete="off" spellcheck="false" placeholder="example.com">
     <label for="domain-2">Type it again</label>
     <input id="domain-2" autocomplete="off" spellcheck="false" placeholder="example.com">
-    <p class="hint">Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com.</p>
+    <p class="hint">Capitals, "https://", "www." and anything after the first "/" are ignored, so https://www.Example.com/about counts as example.com. Only the domain is compared, so buyers who share a website or platform domain count as the Same.</p>
   </div>
   <div id="entry-fields" hidden>
     <div id="fields-selects"></div>
@@ -157,6 +160,7 @@ details summary { cursor: pointer; font-weight: 600; }
   <div id="readback" class="readback" hidden>
     <p>You are checking: <strong id="readback-value"></strong></p>
     <p>for deal <strong id="readback-deal"></strong>.</p>
+    <p id="readback-note" class="note" hidden></p>
     <label class="choice"><input type="checkbox" id="readback-ok"> Yes, this is exactly what I mean to check</label>
     <button id="entry-seal" type="button" disabled>Seal it</button>
   </div>
@@ -205,6 +209,7 @@ details summary { cursor: pointer; font-weight: 600; }
 <section id="sec-result" aria-labelledby="h-result" hidden>
   <h2 id="h-result"><span class="num">5</span> Result</h2>
   <p id="result-value" class="result" role="status"></p>
+  <p class="checkcode">Check code: <strong id="check-code"></strong></p>
   <p id="result-explain"></p>
   <button id="record-download" type="button" class="secondary">Download a record of this check</button>
 </section>
@@ -229,7 +234,7 @@ details summary { cursor: pointer; font-weight: 600; }
 </section>
 
 <footer>
-  <p><strong>What this page does not do.</strong> It makes no network connections and has no server. It cannot stop the other side typing a guess instead of their real entry, but each guess needs a live run with you, runs are limited, and the sealed fingerprints make any such guess provable later.</p>
+  <p><strong>What this page does not do.</strong> It makes no network connections and has no server. It cannot stop the other side typing a guess instead of their real entry. But each guess needs a live run with you, runs are limited, and the sealed fingerprints let either side show later what it entered, if it opens its fingerprint.</p>
   <p class="small">blindmatch 1.0.0 · cryptography: Themis Secure Comparator (wasm-themis 0.15.0, Apache-2.0, Cossack Labs) · WebAssembly SHA-256 74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988</p>
 </footer>
 </main>
@@ -23515,15 +23520,26 @@ const TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
  *     ends), total length at most 253, last label alphabetic or punycode.
  */
 function normaliseDomain(input) {
-  let s = String(input == null ? '' : input).normalize('NFC').trim().toLowerCase();
+  const original = String(input == null ? '' : input).normalize('NFC').trim();
+  let s = original.toLowerCase();
   if (!s) return { ok: false, error: 'Enter a website domain, for example example.com.' };
   s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^\/\//, '');
-  s = s.split(/[/?#\\]/)[0];
-  const at = s.lastIndexOf('@');
-  if (at !== -1) s = s.slice(at + 1);
+  const cut = s.search(/[/?#\\]/);
+  // What was dropped after the host (path, query, fragment). Shown in the read-back, because two
+  // different buyers on one shared platform (e.g. example.com/shop-a and example.com/shop-b)
+  // have the same domain.
+  const dropped = cut === -1 ? '' : original.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/^\/\//, '').slice(cut);
+  if (cut !== -1) s = s.slice(0, cut);
+  if (s.includes('@')) {
+    return {
+      ok: false,
+      error: 'That contains "@", like an email address. Enter the website domain only (for example example.com). Note that many different people share an email domain.',
+    };
+  }
   s = s.replace(/:\d*$/, '');
   s = s.replace(/\.+$/, '');
-  if (/[^\x21-\x7e]/.test(s)) {
+  const international = /[^\x21-\x7e]/.test(s);
+  if (international) {
     if (/\s/.test(s)) return { ok: false, error: 'A domain cannot contain spaces.' };
     let host;
     try {
@@ -23535,6 +23551,16 @@ function normaliseDomain(input) {
     s = host.toLowerCase().replace(/\.+$/, '');
   }
   if (s.startsWith('www.')) s = s.slice(4);
+  if (/(^|\.)xn--/.test(s)) {
+    // Punycode typed directly must be valid punycode: it must survive the standard converter.
+    let check = null;
+    try {
+      check = new URL('http://' + s + '/').hostname;
+    } catch (e) {
+      check = null;
+    }
+    if (check !== s) return { ok: false, error: 'That domain contains an invalid international (xn--) part.' };
+  }
   if (s.length > 253) return { ok: false, error: 'That domain is too long.' };
   const labels = s.split('.');
   if (labels.length < 2) {
@@ -23551,7 +23577,7 @@ function normaliseDomain(input) {
   if (!TLD_RE.test(labels[labels.length - 1])) {
     return { ok: false, error: 'The last part of the domain (for example ".com") does not look right.' };
   }
-  return { ok: true, value: s };
+  return { ok: true, value: s, dropped, international };
 }
 
 /* --------------------------------------------------------------- fields */
@@ -23884,8 +23910,8 @@ class RunLedger {
       storageAvailable: this.available,
     };
   }
-  /** Check the policy and, if allowed, record a new run. Throws BlindmatchError if refused. */
-  begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
+  /** Throw BlindmatchError if a new run of this deal is not allowed now. Records nothing. */
+  assertAllowed(dealRef, { retryAgreed = false } = {}) {
     const st = this.status(dealRef);
     if (st.refused) {
       throw new BlindmatchError(
@@ -23899,6 +23925,11 @@ class RunLedger {
         `Deal ${dealRef} has already been checked once. A second (final) run needs both parties to agree to a retry.`
       );
     }
+    return st;
+  }
+  /** Check the policy and, if allowed, record a new run. Throws BlindmatchError if refused. */
+  begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
+    const st = this.assertAllowed(dealRef, { retryAgreed });
     const all = this._read();
     const prev = all[dealRef] && Array.isArray(all[dealRef].at) ? all[dealRef].at : [];
     all[dealRef] = { count: st.runs + 1, at: prev.concat([now.toISOString()]).slice(-MAX_RUNS_PER_DEAL) };
@@ -23941,6 +23972,7 @@ class Session {
     this.state = 'new'; // new | waiting | done | failed
     this.expectStep = role === 'initiator' ? 2 : 1;
     this.result = null; // 'same' | 'different'
+    this.transcript = []; // the four blocks, in order, without whitespace
     this.comparator = createComparator();
     this.comparator.append(comparedSecretBytes(dealRef, canonicalSecret));
   }
@@ -23951,11 +23983,16 @@ class Session {
     this.runId = toHex(randomBytes(RUN_ID_BYTES));
     const payload = this._guard(() => this.comparator.begin());
     this.state = 'waiting';
-    return encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: 1, payload });
+    const block = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: 1, payload });
+    this.transcript.push(block);
+    return block;
   }
 
-  /** Returns { outgoing: string|null, result: 'same'|'different'|null }. */
-  async receive(text) {
+  /**
+   * Fully check an incoming block against this run without touching the comparator.
+   * Returns the decoded message, or throws BlindmatchError (the user can paste again).
+   */
+  async check(text) {
     if (this.state === 'done') throw new BlindmatchError('state', 'This run is finished.');
     if (this.state === 'failed') throw new BlindmatchError('state', 'This run has failed. Start a new run if both of you agree.');
     if (this.role === 'initiator' && this.state === 'new') throw new BlindmatchError('state', 'Start the run first.');
@@ -23963,17 +24000,40 @@ class Session {
     if (msg.dealRef !== this.dealRef) {
       throw new BlindmatchError('wrong-deal', `This block is for deal ${msg.dealRef}, but you are checking deal ${this.dealRef}.`);
     }
+    if (this.role === 'initiator' && msg.step === 1 && msg.runId !== this.runId) {
+      throw new BlindmatchError(
+        'both-started',
+        'This is the first block of a different run: it looks as if you both chose "I start". Agree in the chat who starts, then both press "Start over".'
+      );
+    }
     if (STEP_SENDER[msg.step] === this.role) {
       throw new BlindmatchError('own-message', `That is your own block (step ${msg.step}). Paste the block the other side sent you.`);
     }
     if (msg.step !== this.expectStep) {
       throw new BlindmatchError('order', `Out of order: expected step ${this.expectStep}, but this is step ${msg.step}.`);
     }
-    if (this.runId === null) {
-      this.runId = msg.runId;
-    } else if (msg.runId !== this.runId) {
+    if (this.runId !== null && msg.runId !== this.runId) {
       throw new BlindmatchError('wrong-run', 'This block belongs to a different run of this deal. Paste the block from the current run.');
     }
+    return msg;
+  }
+
+  /**
+   * Check code: a short hash of all four blocks exactly as this side sent and received them.
+   * Both sides read it out to each other. If anyone changed, replaced or relayed blocks through
+   * a second run, the two codes differ. Available once the run is done.
+   */
+  async checkCode() {
+    if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
+    const h = toHex(await sha256(lengthPrefixed(['blindmatch-check-code-v1'].concat(this.transcript))));
+    return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
+  }
+
+  /** Returns { outgoing: string|null, result: 'same'|'different'|null }. */
+  async receive(text) {
+    const msg = await this.check(text);
+    if (this.runId === null) this.runId = msg.runId;
+    this.transcript.push(String(text).replace(/\s+/g, ''));
     const reply = this._guard(() => this.comparator.proceed(msg.payload));
     let outgoing = null;
     const nextStep = msg.step + 1;
@@ -23983,6 +24043,7 @@ class Session {
         throw new BlindmatchError('protocol', 'Secure Comparator produced an unexpected reply. The run has been stopped.');
       }
       outgoing = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: nextStep, payload: reply });
+      this.transcript.push(outgoing);
       this.expectStep = nextStep + 1;
     }
     if (nextStep >= TOTAL_STEPS) this._finish();
@@ -24211,8 +24272,8 @@ function assertTransport(t) {
  * @param {import('./core.js').Session} session
  * @param {object} transport
  * @param {object} hooks
- *   beforeFirstIncoming(msgText): Promise<void>  called once, before the responder hands the first
- *        valid block to the comparator (used to apply the run limit). May throw to stop.
+ *   beforeFirstIncoming(msgText): Promise<void>  called once, when the first valid incoming block
+ *        arrives and before it reaches the comparator (used to count the run). May throw to stop.
  *   onProgress(event): void  { type: 'sent'|'received', step }
  * @returns {Promise<'same'|'different'>}
  */
@@ -24233,21 +24294,15 @@ async function runOverTransport(session, transport, hooks = {}) {
       const text = await transport.receive({ dealRef: session.dealRef, expectStep, totalSteps: total });
       let r;
       try {
-        if (firstIncoming && session.role === 'responder' && hooks.beforeFirstIncoming) {
-          // Validate the block fully before the run is counted.
-          const msg = await core.decodeMessage(text);
-          if (msg.dealRef !== session.dealRef) {
-            throw new core.BlindmatchError('wrong-deal', `This block is for deal ${msg.dealRef}, but you are checking deal ${session.dealRef}.`);
-          }
-          if (msg.step !== 1) {
-            throw new core.BlindmatchError('order', `Out of order: expected step 1, but this is step ${msg.step}.`);
-          }
+        if (firstIncoming && hooks.beforeFirstIncoming) {
+          // Check the block fully before the run is counted, so a mistaken paste costs nothing.
+          await session.check(text);
           await hooks.beforeFirstIncoming(text);
         }
         r = await session.receive(text);
         firstIncoming = false;
       } catch (e) {
-        if (session.state === 'failed' || !(e instanceof core.BlindmatchError) || e.code === 'limit' || e.code === 'retry-consent') throw e;
+        if (session.state === 'failed' || !(e instanceof core.BlindmatchError) || e.code === 'limit' || e.code === 'retry-consent' || e.code === 'both-started') throw e;
         transport.reportError(e.message, { dealRef: session.dealRef, expectStep, totalSteps: total });
         continue;
       }
@@ -24304,6 +24359,8 @@ function start(doc, win) {
       schema: core.parseSchema(core.DEFAULT_SCHEMA),
       canonical: null,
       readback: null,
+      readbackNote: '',
+      checkCode: null,
       commitment: null,
       theirCommitment: null,
       session: null,
@@ -24455,6 +24512,14 @@ function start(doc, win) {
       if (a.value !== b.value) return setError('entry-error', 'The two entries do not match. Please type the domain carefully in both boxes.');
       state.canonical = core.domainSecret(a.value);
       state.readback = a.value;
+      const notes = [];
+      if (a.dropped) {
+        notes.push(`We ignored "${a.dropped}". Only the domain is compared, so two buyers on the same shared website or platform would count as the Same.`);
+      }
+      if (a.international) {
+        notes.push(`Your entry contains international characters and was converted to the standard form shown above. Make sure the other side enters exactly the same characters.`);
+      }
+      state.readbackNote = notes.join(' ');
     } else {
       const values = {};
       for (const sel of $('fields-selects').querySelectorAll('select')) values[sel.dataset.field] = sel.value;
@@ -24462,10 +24527,13 @@ function start(doc, win) {
       if (!r.ok) return setError('entry-error', r.error);
       state.canonical = r.value;
       state.readback = r.readback;
+      state.readbackNote = '';
     }
     setError('entry-error', '');
     $('readback-value').textContent = state.readback;
     $('readback-deal').textContent = state.dealRef;
+    $('readback-note').textContent = state.readbackNote;
+    show($('readback-note'), !!state.readbackNote);
     show($('readback'));
     $('readback-ok').focus();
   });
@@ -24474,6 +24542,9 @@ function start(doc, win) {
     if (!state.canonical || !$('readback-ok').checked) return;
     state.commitment = await core.createCommitment(state.dealRef, state.canonical);
     $('my-commit').value = state.commitment.line;
+    // The typed entry is no longer needed; the read-back still shows what is being checked.
+    $('domain-1').value = '';
+    $('domain-2').value = '';
     lockSection('sec-entry', true);
     show($('sec-seal'));
     $('my-commit').focus();
@@ -24557,13 +24628,12 @@ function start(doc, win) {
     const retryAgreed = $('retry-agreed').checked;
     if (state.role === 'initiator') {
       try {
-        ledger.begin(state.dealRef, { retryAgreed });
+        ledger.assertAllowed(state.dealRef, { retryAgreed });
       } catch (e) {
         return setError('compare-error', e.message);
       }
       $('compare-start').disabled = true;
       $('retry-agreed').disabled = true;
-      refreshLimit();
     }
     state.session = new core.Session({
       role: state.role,
@@ -24613,18 +24683,26 @@ function start(doc, win) {
         },
         onProgress: (ev) => addProgress(ev.type === 'sent' ? `Step ${ev.step}: block ready to send.` : `Step ${ev.step}: block received and checked.`),
       });
-      showResult(result);
+      await showResult(result);
     } catch (e) {
-      setError('compare-error', e.message || String(e));
+      const message = e.message || String(e);
+      setError('compare-error', message);
       if (e.code === 'limit' || e.code === 'retry-consent') {
         if (state.session) state.session._destroy();
         state.session = null;
         refreshLimit();
-        if (state.role === 'responder' && e.code === 'retry-consent') {
+        $('retry-agreed').disabled = false;
+        if (state.role === 'initiator') {
+          $('compare-start').disabled = ledger.status(state.dealRef).refused;
+          addProgress('The run was not counted. Tick the retry box if you both agree, then start again.');
+        } else if (e.code === 'retry-consent') {
           addProgress('Tick the retry box if you both agree, then paste the first block again.');
-          $('retry-agreed').disabled = false;
           beginRun();
+          setError('compare-error', message); // beginRun clears errors; keep this one visible
         }
+      } else if (e.code === 'both-started') {
+        if (state.session) state.session._destroy();
+        addProgress('This run was not counted.');
       } else {
         addProgress('The run stopped without a result.');
       }
@@ -24633,8 +24711,10 @@ function start(doc, win) {
 
   /* ------------------------------------------------------ 5: result */
 
-  function showResult(result) {
+  async function showResult(result) {
     state.result = result;
+    state.checkCode = await state.session.checkCode();
+    $('check-code').textContent = state.checkCode;
     state.finishedAt = new Date();
     const el = $('result-value');
     el.textContent = result === 'same' ? 'Same' : 'Different';
@@ -24647,7 +24727,7 @@ function start(doc, win) {
       $('result-explain').textContent += ' Send the last block above to the other side so they see the result too.';
     }
     $('result-explain').textContent +=
-      ' Tell each other in the chat which result you each see. If your results differ, a block was damaged or interfered with: treat the check as failed.';
+      ' Now read your check code to each other. If the codes or results differ, a block was changed or relayed on the way: treat the check as failed.';
     show($('sec-result'));
   }
 
@@ -24658,6 +24738,7 @@ function start(doc, win) {
       `run: ${state.session ? state.session.runId : ''}`,
       `role: ${state.role}`,
       `result: ${state.result === 'same' ? 'Same' : 'Different'}`,
+      `check code: ${state.checkCode}`,
       `my fingerprint: ${state.commitment.line}`,
       `their fingerprint: ${state.theirCommitment}`,
       `finished: ${state.finishedAt.toISOString()}`,
@@ -24678,7 +24759,12 @@ function start(doc, win) {
       lockSection(id, false);
       for (const el of $(id).querySelectorAll('input, select, textarea, button')) el.disabled = false;
     }
-    for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block']) $(id).value = '';
+    for (const id of ['domain-1', 'domain-2', 'my-commit', 'their-commit', 'out-block', 'in-block', 'verify-commit', 'verify-opening', 'verify-file']) {
+      $(id).value = '';
+    }
+    for (const id of ['readback-value', 'readback-deal', 'readback-note', 'result-value', 'result-explain', 'check-code', 'verify-result', 'limit-status']) {
+      $(id).textContent = '';
+    }
     for (const id of ['readback-ok', 'opening-saved', 'retry-agreed']) $(id).checked = false;
     $('entry-seal').disabled = true;
     $('progress').textContent = '';

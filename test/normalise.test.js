@@ -24,7 +24,7 @@ const EXAMPLE_VARIANTS = [
   'https://www.example.com/path/to/page?q=1#top',
   'example.com/',
   'example.com.',
-  'https://user@www.example.com:8443/x',
+  'https://www.example.com:8443/x',
   '//example.com',
   'HTTPS://WWW.EXAMPLE.COM/',
   'example.com:443',
@@ -40,6 +40,23 @@ test('normalisation is idempotent', () => {
     const once = norm(v);
     assert.strictEqual(norm(once), once);
   }
+});
+
+test('anything with "@" (an email address or user name) is rejected', () => {
+  for (const s of ['bob@example.com', 'https://user@www.example.com/', 'user:pass@example.com']) rejects(s);
+});
+
+test('the dropped path is reported so the read-back can show it', () => {
+  assert.strictEqual(core.normaliseDomain('https://www.Example.com/Shop-A?x=1').dropped, '/Shop-A?x=1');
+  assert.strictEqual(core.normaliseDomain('example.com').dropped, '');
+  assert.strictEqual(core.normaliseDomain('example.com/').dropped, '/');
+});
+
+test('international input is flagged, and invalid punycode is rejected', () => {
+  assert.strictEqual(core.normaliseDomain('bücher.example').international, true);
+  assert.strictEqual(core.normaliseDomain('xn--bcher-kva.example').international, false);
+  rejects('xn--zz.com');
+  rejects('shop.xn--.com');
 });
 
 test('subdomains other than one leading www. are kept', () => {

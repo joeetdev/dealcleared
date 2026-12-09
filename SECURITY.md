@@ -23,7 +23,7 @@ and without any server.
 | Who | Trusted for | Not trusted for |
 |---|---|---|
 | The other party | Taking part in the run | Their entry being honest; finishing the run; keeping to the run limit |
-| The chat (Slack etc.) | Connecting you to the right person | Confidentiality or integrity of the blocks |
+| The chat app | Connecting you to the right person | Confidentiality or integrity of the blocks |
 | Whoever hosts the page | Nothing, if you check the SHA-256 and open it locally | Serving the published file, if you use a hosted copy unchecked |
 | Your own browser and computer | Running the page as written; keeping your entry private | |
 
@@ -39,9 +39,15 @@ and without any server.
    equal, and blocks name their deal reference and are rejected under another.
 4. **Binding to the run.** All four blocks carry a random run number chosen by A. Blocks from another
    run, out of order, replayed or echoed back are rejected before they reach the comparator.
-5. **No false "Same" under tampering.** Someone who alters blocks in transit cannot make two
-   different entries show as Same. The test suite flips one bit in each byte of every block (896
-   cases, each with a valid check code) and checks that neither side ever reports Same. If Secure Comparator rejects a block, the run fails closed with no result.
+5. **No false "Same" under tampering, and tampering is visible.** Someone who alters blocks in
+   transit, without knowing or correctly guessing an entry, cannot make two different entries show
+   as Same. Each side also shows a check code (a hash of the four blocks as it sent and received
+   them). Any alteration, or a go-between running separate sessions with each side, makes the
+   codes differ. The test suite flips one bit in each byte of every block (896
+   cases, each with a valid copy-paste checksum) and checks that neither side ever reports Same. It
+   also checks that, with equal entries, every tampered run that finishes on both sides shows
+   different check codes, and that a two-session relay is exposed. If Secure Comparator rejects a
+   block, the run fails closed with no result.
 6. **No network.** The page makes no network connections. The Content-Security-Policy
    (`default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'`, with the one
    inline script and style allowed only by SHA-256 hash) means the browser blocks any attempt. The
@@ -67,22 +73,31 @@ and without any server.
      sealed one.
 3. **Fairness.** B learns the result when processing block 3, before sending block 4, and could stop
    there so that A never sees the result. A then knows B stopped. Agree to share results.
-4. **Result agreement under tampering.** Someone who alters blocks can make the two sides see
-   different results (for example, one Same and one Different when the entries are equal), or make
-   the run fail. They cannot produce Same for different entries. Users are told: if your results
-   differ, treat the check as failed.
+4. **Denial and false "Different".** Someone who controls the chat can make a run fail, or make
+   one or both sides see Different when the entries are equal. The check codes then differ, so this
+   is detected only if the two sides compare codes over a channel that person does not control (a
+   phone call is better than the same chat). Users are told to compare codes and to treat any
+   mismatch as a failed check. Someone who controls the chat can also pose as the other party and
+   test one guess per run; comparing check codes over an independent channel exposes that too.
 5. **The run limit is a policy aid.** It is stored in the browser's `localStorage`, per deal
    reference. A party can clear it or use another browser. It stops honest mistakes and makes a
    second run a deliberate act; the real limit is that every run needs the other side live.
-6. **Low-entropy entries.** Choices from short lists have few possible values. Each run still tests
+6. **Domain granularity.** Only the domain is compared. Buyers who share a domain (a marketplace,
+   a social network or webmail) are indistinguishable. The page shows the part it ignored and
+   refuses input containing "@".
+7. **International names.** Punycode conversion uses the browser's URL parser (UTS #46,
+   non-transitional in current browsers). Older transitional implementations map a few characters
+   (ß, ς, ZWJ/ZWNJ) differently, which can give an honest Different. The page flags international
+   input and shows the converted form.
+8. **Low-entropy entries.** Choices from short lists have few possible values. Each run still tests
    only one guess, but a party who runs many deals with you could learn your choices over time.
-7. **Who you are talking to.** blindmatch does not authenticate the other party. It relies on the
+9. **Who you are talking to.** blindmatch does not authenticate the other party. It relies on the
    chat to connect you to the right person.
-8. **Your own device.** Malware, browser extensions with page access, or a compromised browser can
+10. **Your own device.** Malware, browser extensions with page access, or a compromised browser can
    read what you type. Browser extensions are outside the page's control.
-9. **Hosted copies.** A hosted copy can be changed by whoever hosts it. Check the SHA-256 of a
+11. **Hosted copies.** A hosted copy can be changed by whoever hosts it. Check the SHA-256 of a
    downloaded copy and open it locally for the strongest assurance.
-10. **Side channels.** Themis runs as WebAssembly inside the browser. Timing behaviour of WebAssembly
+12. **Side channels.** Themis runs as WebAssembly inside the browser. Timing behaviour of WebAssembly
     in browsers is outside our control.
 
 ## Implementation notes for reviewers
@@ -95,7 +110,11 @@ and without any server.
   `test/no-network.test.js`.
 - `Content-Security-Policy` needs `'wasm-unsafe-eval'` to compile WebAssembly. It does not allow
   JavaScript `eval`.
-- The `chk` field in each block is a copy-paste checksum, not a MAC.
+- The `chk` field in each block is a copy-paste checksum, not a MAC. Integrity in transit comes
+  from Secure Comparator's own proofs plus the check code compared by the two people.
+- The trap-based no-network test runs the released script's core and Themis parts in a Node `vm`
+  sandbox. The user interface is exercised in Chromium by the optional browser test, which also
+  checks for zero requests and zero policy violations.
 - Normalisation of international domain names uses the browser's standard URL parser (UTS #46) for
   the punycode conversion. Both sides should use a current browser. The read-back shows the
   converted form.
