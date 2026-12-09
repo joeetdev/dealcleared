@@ -13,6 +13,16 @@ This product includes software developed by Cossack Labs Limited:
   source URL and SHA-256 checksums. The local MCP package carries byte-identical
   copies in packages/mcp-local/core/vendor/wasm-themis-0.15.0/.
 
+This product includes jsQR, which reads QR codes from the camera or a photo:
+
+  jsQR (https://github.com/cozmo/jsQR), distributed as the npm package jsqr,
+  version 1.4.0, by Cosmo Wolfe and contributors.
+  Licensed under the Apache License, Version 2.0.
+  The unmodified file is in vendor/jsqr-1.4.0/ together with its licence
+  (vendor/jsqr-1.4.0/LICENSE). See vendor/README.md for the source URL and
+  SHA-256 checksums. It is part of both release files; the local MCP package
+  does not use it.
+
 The "Ellul Solutions" theme (dealcleared-match-ellul.html only) embeds the
 Source Sans 3 font:
 
