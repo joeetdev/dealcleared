@@ -14,9 +14,8 @@
  *     and every control has an accessible name.
  *
  * Environment:
- *   DCM_BROWSERS=chromium,firefox,webkit  engines to run. Default: chromium is required; firefox and
- *                                         webkit run if installed and are reported as UNTESTED if not.
- *                                         An engine named explicitly here is required.
+ *   DCM_BROWSERS=chromium,firefox,webkit  engines to run (default: all three). Every engine listed is
+ *                                         required: one that cannot start fails the run.
  *   DCM_E2E_SKIP=1                        skip on purpose (exit 0). Without it, a missing Playwright
  *                                         or a missing required browser is a failure (exit 1).
  */
@@ -44,10 +43,17 @@ const url = (f) => 'file://' + path.join(ROOT, f);
 
 const explicit = process.env.DCM_BROWSERS ? process.env.DCM_BROWSERS.split(',').map((s) => s.trim()).filter(Boolean) : null;
 const ENGINES = explicit || ['chromium', 'firefox', 'webkit'];
-const required = (name) => (explicit ? true : name === 'chromium');
+// Every engine listed is required. To run fewer on purpose, name them in DCM_BROWSERS.
 
 /** Tests per engine; the run fails unless exactly this many ran and passed in every engine used. */
-const EXPECTED_PER_ENGINE = 12;
+const EXPECTED_PER_ENGINE = 13;
+
+/** Phone profiles: a real device profile where the engine supports one (Firefox has no mobile mode). */
+const PHONE = {
+  chromium: { ...playwright.devices['Pixel 7'] },
+  webkit: { ...playwright.devices['iPhone 15'] },
+  firefox: { viewport: { width: 390, height: 844 }, hasTouch: true },
+};
 
 let passed = 0;
 let failed = 0;
@@ -57,8 +63,8 @@ function newLog() {
   return { requests: [], blocked: new Set(), responses: [], errors: [] };
 }
 
-async function newParty(browser, name, log, file, viewport = { width: 1280, height: 900 }) {
-  const context = await browser.newContext({ acceptDownloads: true, viewport });
+async function newParty(browser, name, log, file, viewport = { width: 1280, height: 900 }, profile = null) {
+  const context = await browser.newContext(Object.assign({ acceptDownloads: true }, profile || { viewport }));
   const page = await context.newPage();
   const self = url(file);
   page.on('request', (r) => {
@@ -86,7 +92,17 @@ async function newParty(browser, name, log, file, viewport = { width: 1280, heig
   return { context, page, name };
 }
 
+/**
+ * Bring a party's window to the front before acting in it, as a person would. (In Firefox, typing
+ * into a window that is not in front goes to whatever element has focus there.)
+ */
+async function front(p) {
+  await p.page.bringToFront();
+  return p;
+}
+
 async function setup(p, { deal, role, domain }) {
+  await front(p);
   await p.page.fill('#deal-ref', deal);
   await p.page.check(`input[name=role][value=${role}]`);
   await p.page.check('input[name=mode][value=domain]');
@@ -103,15 +119,21 @@ async function setup(p, { deal, role, domain }) {
 }
 
 async function exchange(a, b, { retry = false } = {}) {
+  await front(a);
   if (retry) await a.page.check('#retry-agreed');
   await a.page.click('#compare-start');
   const pass = async (from, to) => {
     const block = await from.page.inputValue('#out-block');
+    await front(to);
     await to.page.waitForSelector('#in-box:not([hidden])');
+    await to.page.click('#in-block'); // into the box first, as a person would
     await to.page.fill('#in-block', block);
     await to.page.click('#in-submit');
   };
-  if (retry) await b.page.check('#retry-agreed');
+  if (retry) {
+    await front(b);
+    await b.page.check('#retry-agreed');
+  }
   await pass(a, b); // 1
   await b.page.waitForFunction(() => document.querySelector('#out-label').textContent.includes('step 2'));
   await pass(b, a); // 2
@@ -130,13 +152,15 @@ async function fullCheck(browser, log, { deal, domainA, domainB, reuse, file = N
   const a = reuse ? reuse.a : await newParty(browser, 'A', log, file);
   const b = reuse ? reuse.b : await newParty(browser, 'B', log, file);
   if (reuse) {
-    await a.page.click('#reset');
-    await b.page.click('#reset');
+    await (await front(a)).page.click('#reset');
+    await (await front(b)).page.click('#reset');
   }
   const ca = await setup(a, { deal, role: 'initiator', domain: domainA });
   const cb = await setup(b, { deal, role: 'responder', domain: domainB });
+  await front(a);
   await a.page.fill('#their-commit', cb.commit);
   await a.page.click('#seal-next');
+  await front(b);
   await b.page.fill('#their-commit', ca.commit);
   await b.page.click('#seal-next');
   return { a, b, ca, cb };
@@ -184,6 +208,7 @@ async function runEngine(engine, browser) {
 
   await T('the downloaded opening verifies against the posted fingerprint in the page', async () => {
     const { a, ca } = parties;
+    await front(a);
     await a.page.click('#h-verify');
     await a.page.fill('#verify-commit', ca.commit);
     await a.page.fill('#verify-opening', ca.opening);
@@ -211,6 +236,7 @@ async function runEngine(engine, browser) {
 
   await T('"Start over" leaves no entry anywhere in the page or its storage', async () => {
     const { a } = parties;
+    await front(a);
     await a.page.click('#reset');
     // Also in list mode: make choices, check them, then start over.
     await a.page.fill('#deal-ref', 'E2E-FIELDS');
@@ -241,6 +267,7 @@ async function runEngine(engine, browser) {
 
   await T('international entries show both the Unicode and the xn-- form', async () => {
     const { a } = parties;
+    await front(a);
     await a.page.fill('#deal-ref', 'E2E-IDN');
     await a.page.check('input[name=role][value=initiator]');
     await a.page.click('#deal-next');
@@ -334,8 +361,10 @@ async function runEngine(engine, browser) {
         await assertLayout(a.page, label + ' start');
         const ca = await setup(a, { deal: 'E2E-LAYOUT-' + viewport.width, role: 'initiator', domain: 'a-rather-long-subdomain-name.example.com' });
         const cb = await setup(b, { deal: 'E2E-LAYOUT-' + viewport.width, role: 'responder', domain: 'example.com' });
+        await front(a);
         await a.page.fill('#their-commit', cb.commit);
         await a.page.click('#seal-next');
+        await front(b);
         await b.page.fill('#their-commit', ca.commit);
         await b.page.click('#seal-next');
         await assertLayout(a.page, label + ' sealed');
@@ -347,6 +376,49 @@ async function runEngine(engine, browser) {
         await b.context.close();
       }
     }
+  });
+
+  await T('a full check on a phone (touch, mobile profile) gives Same with matching codes', async () => {
+    const plog = newLog();
+    const tapParty = async (name) => newParty(browser, name, plog, NEUTRAL, undefined, PHONE[engine]);
+    const a = await tapParty('A');
+    const b = await tapParty('B');
+    // Drive it with taps instead of clicks where a person would tap.
+    for (const p of [a, b]) {
+      await front(p);
+      // A person taps into a box before typing (and Firefox needs that to direct the typing).
+      const type = async (sel, text) => {
+        await p.page.tap(sel);
+        await p.page.fill(sel, text);
+      };
+      await type('#deal-ref', 'E2E-PHONE');
+      await p.page.tap(`input[name=role][value=${p === a ? 'initiator' : 'responder'}]`);
+      await p.page.tap('#deal-next');
+      await type('#domain-1', 'example.com');
+      await type('#domain-2', 'example.com');
+      await p.page.tap('#entry-check');
+      await p.page.tap('#readback-ok');
+      await p.page.tap('#entry-seal');
+      await Promise.all([p.page.waitForEvent('download'), p.page.tap('#opening-download')]);
+      await p.page.tap('#opening-saved');
+      await assertLayout(p.page, `${engine} phone ${p.name}`);
+    }
+    const ca = await a.page.inputValue('#my-commit');
+    const cb = await b.page.inputValue('#my-commit');
+    await front(a);
+    await a.page.tap('#their-commit');
+    await a.page.fill('#their-commit', cb);
+    await a.page.tap('#seal-next');
+    await front(b);
+    await b.page.tap('#their-commit');
+    await b.page.fill('#their-commit', ca);
+    await b.page.tap('#seal-next');
+    assert.deepStrictEqual(await exchange(a, b), ['Same', 'Same']);
+    await assertLayout(a.page, `${engine} phone result`);
+    assert.deepStrictEqual(plog.errors, []);
+    assert.strictEqual(plog.requests.length, 0);
+    await a.context.close();
+    await b.context.close();
   });
 
   await T('every control has an accessible name and can be reached by keyboard', async () => {
@@ -362,8 +434,10 @@ async function runEngine(engine, browser) {
         return out;
       });
       assert.deepStrictEqual(unnamed, [], `${file}: controls without a label`);
-      // Keyboard: Tab from the top reaches the deal reference, then the role radios.
-      await p.page.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).blur());
+      // Keyboard: click the page heading (as a person would, to start at the top), then Tab must
+      // reach the deal reference and then the role choice.
+      await front(p);
+      await p.page.click('h1');
       const seen = [];
       for (let i = 0; i < 6; i++) {
         await p.page.keyboard.press('Tab');
@@ -395,13 +469,10 @@ async function runEngine(engine, browser) {
       browser = await playwright[engine].launch();
     } catch (e) {
       const line = String(e && e.message).split('\n')[0];
-      if (required(engine)) {
-        console.log(`FAILED: ${engine} is required but could not be started: ${line}`);
-        problems++;
-      } else {
-        console.log(`UNTESTED: ${engine} is not installed here, so the pages were not tested in it.`);
-        summary.push(`${engine}: UNTESTED (not installed)`);
-      }
+      console.log(`FAILED: ${engine} could not be started: ${line}`);
+      console.log('       Install it with the same Playwright version (npx playwright install --with-deps ' + engine + '), or leave it out of DCM_BROWSERS on purpose.');
+      summary.push(`${engine}: FAILED (could not be started)`);
+      problems++;
       continue;
     }
     const before = { passed, failed };

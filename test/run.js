@@ -15,7 +15,7 @@ const EXPECTED = {
   'protocol.test.js': 21,
   'run-limit.test.js': 11,
   'no-network.test.js': 8,
-  'build.test.js': 9,
+  'build.test.js': 10,
   'theme.test.js': 5,
   'mcp.test.js': 8,
   'api.test.js': 2,

@@ -127,3 +127,22 @@ test('tests and scripts cannot pass vacuously', () => {
   const runner = read('test/run.js').toString();
   for (const f of fs.readdirSync(path.join(ROOT, 'test')).filter((x) => x.endsWith('.test.js'))) assert.ok(runner.includes(`'${f}':`), `${f} is not in test/run.js`);
 });
+
+test('the hosted-copy checker (scripts/check-hosted.js) accepts only the exact file with a strict CSP header', () => {
+  const { evaluate } = require('../scripts/check-hosted.js');
+  const sums = read('SHA256SUMS').toString();
+  const body = read('dealcleared-match.html');
+  const page = body.toString('utf8');
+  const metaCsp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page)[1];
+  const good = { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': metaCsp }, body };
+  assert.strictEqual(evaluate(good, sums, 'dealcleared-match.html').ok, true);
+  // One changed byte, a missing or weak CSP header, or the wrong file: each fails.
+  const changed = Buffer.from(body);
+  changed[changed.length - 2] ^= 1;
+  assert.strictEqual(evaluate(Object.assign({}, good, { body: changed }), sums, 'dealcleared-match.html').ok, false);
+  assert.strictEqual(evaluate(Object.assign({}, good, { headers: { 'content-type': 'text/html' } }), sums, 'dealcleared-match.html').ok, false);
+  const weak = metaCsp.replace("connect-src 'none'", 'connect-src https://example.com');
+  assert.strictEqual(evaluate(Object.assign({}, good, { headers: { 'content-type': 'text/html', 'content-security-policy': weak } }), sums, 'dealcleared-match.html').ok, false);
+  assert.strictEqual(evaluate(good, sums, 'dealcleared-match-ellul.html').ok, false);
+  assert.strictEqual(evaluate(Object.assign({}, good, { status: 404 }), sums, 'dealcleared-match.html').ok, false);
+});

@@ -167,12 +167,15 @@ opening against a posted fingerprint.
 The page needs a browser with WebAssembly, Web Crypto (`crypto.subtle`) and Content-Security-Policy
 support, which every current mainstream browser has. What has actually been tested:
 
-- **Automated:** the end-to-end test (`test/browser/e2e.js`) runs in **Chromium** through Playwright,
-  on a desktop-sized and a phone-sized window, for both release files.
-- **Not tested here:** Firefox, Safari/WebKit, Edge, and real phones and tablets. The browser test
-  is written to run in Firefox and WebKit through Playwright too, but those browser engines were not
-  installed where it was last run, so they are untested. If you rely on one of them, run the browser
-  test there (see below) or do a trial check with a colleague first.
+- **Automated, in all three browser engines:** the end-to-end test (`test/browser/e2e.js`) runs every
+  scenario in **Chromium** (the engine of Chrome and Edge), **Firefox** and **WebKit** (the engine of
+  Safari) through Playwright, for both release files, at phone (390px) and desktop (1280px) widths,
+  and once more as a phone with touch input (a Pixel 7 profile in Chromium, an iPhone 15 profile in
+  WebKit, a touch-enabled 390px window in Firefox). Last run: Chromium 158, Firefox 155 and WebKit
+  26.6, 13 of 13 tests each.
+- **What that does not cover:** the branded Chrome, Edge and Safari apps themselves, and physical
+  phones and tablets. They use these same engines, but the test drives the engines, not the shipped
+  apps on real devices. A trial check with a colleague on your own devices is the final check.
 - In a private window the page cannot remember earlier checks, so the run limit is not tracked
   there (the page says so).
 
@@ -312,6 +315,7 @@ tools, pinned in `package-lock.json`, and are never part of a release file:
 npm ci              # installs the pinned development tools only
 npm run typecheck   # tsc --noEmit over the JSDoc types
 npm run lint        # ESLint, zero warnings allowed
+npm run check:hosted  # fetches https://dealcleared.com/match: same SHA-256 as SHA256SUMS, strict CSP header
 ```
 
 ## Licence
