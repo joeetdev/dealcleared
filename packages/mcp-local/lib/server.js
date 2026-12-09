@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * Minimal MCP server over stdio: newline-delimited JSON-RPC 2.0, no dependencies, no network.

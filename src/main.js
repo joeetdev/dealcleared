@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * Entry point of the page bundle. Exposes the modules on globalThis.dealclearedMatch (so they can be

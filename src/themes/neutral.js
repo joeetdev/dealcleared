@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * Default theme: the neutral DealCleared Match look. Build-time data only (scripts/build.js turns

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * Transport: how the comparison blocks travel between the two parties.
@@ -30,6 +31,23 @@
  */
 
 /**
+ * @typedef {{dealRef: string, step: number, totalSteps: number}} SendInfo
+ * @typedef {{dealRef: string, expectStep: number, totalSteps: number}} ReceiveInfo
+ * @typedef {{
+ *   id: string,
+ *   label: string,
+ *   send(block: string, info: SendInfo): Promise<void>,
+ *   receive(info: ReceiveInfo): Promise<string>,
+ *   reportError(message: string, info: ReceiveInfo): void,
+ *   close(): void
+ * }} Transport
+ * @typedef {{
+ *   beforeFirstIncoming?: (msgText: string) => Promise<void>,
+ *   onProgress?: (event: {type: 'sent'|'received', step: number}) => void
+ * }} RunHooks
+ */
+
+/**
  * Copy-paste transport. The UI supplies the DOM-specific parts:
  *   show(block, info)      display an outgoing block for the user to copy
  *   ask(info)              Promise<string> resolving with the text the user pastes
@@ -37,6 +55,14 @@
  *   clear()                tidy up when closed
  */
 class ManualTransport {
+  /**
+   * @param {{
+   *   show: (block: string, info: SendInfo) => void,
+   *   ask: (info: ReceiveInfo) => Promise<string>,
+   *   error: (message: string, info: ReceiveInfo) => void,
+   *   clear?: () => void
+   * }} parts
+   */
   constructor({ show, ask, error, clear }) {
     this.id = 'manual';
     this.label = 'Copy and paste (any chat)';
@@ -46,14 +72,17 @@ class ManualTransport {
     this._clear = clear || (() => {});
     this._closed = false;
   }
+  /** @param {string} block @param {SendInfo} info */
   async send(block, info) {
     if (this._closed) throw new Error('transport closed');
     this._show(block, info);
   }
+  /** @param {ReceiveInfo} info @returns {Promise<string>} */
   async receive(info) {
     if (this._closed) throw new Error('transport closed');
     return this._ask(info);
   }
+  /** @param {string} message @param {ReceiveInfo} info */
   reportError(message, info) {
     if (!this._closed) this._error(message, info);
   }
@@ -63,7 +92,11 @@ class ManualTransport {
   }
 }
 
-/** Check that an object implements the Transport interface. */
+/**
+ * Check that an object implements the Transport interface.
+ * @param {any} t
+ * @returns {Transport}
+ */
 function assertTransport(t) {
   const ok =
     t &&
@@ -81,11 +114,11 @@ function assertTransport(t) {
  * Drive one run over a transport until it produces a result or fails.
  *
  * @param {import('./core.js').Session} session
- * @param {object} transport
- * @param {object} hooks
- *   beforeFirstIncoming(msgText): Promise<void>  called once, when the first valid incoming block
- *        arrives and before it reaches the comparator (used to count the run). May throw to stop.
- *   onProgress(event): void  { type: 'sent'|'received', step }
+ * @param {Transport} transport
+ * @param {RunHooks} [hooks]
+ *   beforeFirstIncoming(msgText): called once, when the first valid incoming block arrives and
+ *        before it reaches the comparator (used to count the run). May throw to stop.
+ *   onProgress(event): { type: 'sent'|'received', step }
  * @returns {Promise<'same'|'different'>}
  */
 async function runOverTransport(session, transport, hooks = {}) {

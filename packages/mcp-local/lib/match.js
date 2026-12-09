@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * The match logic behind the MCP tools. It drives the unchanged DealCleared Match core
@@ -123,11 +124,14 @@ class ToolTransport {
       w();
     }
   }
-  /** Resolves once the run is waiting for the next incoming block, or has ended. */
+  /**
+   * Resolves once the run is waiting for the next incoming block, or has ended.
+   * @returns {Promise<void>}
+   */
   idle() {
     if (this.pending || this.closed) return Promise.resolve();
     return new Promise((r) => {
-      this.waiter = r;
+      this.waiter = () => r();
     });
   }
   /** @param {string} text */

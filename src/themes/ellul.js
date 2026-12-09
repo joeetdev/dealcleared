@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 /**
  * "Ellul Solutions" theme: a theme layer only (CSS custom properties, a vendored font and the

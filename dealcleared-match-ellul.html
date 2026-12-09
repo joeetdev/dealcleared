@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-BJnZm4L3RQIuR9YbzfrAHh9FCybjGygd3+Q+yxE9CPA=' 'wasm-unsafe-eval'; style-src 'sha256-k363yUQzynwFID8vkacTTQi7uemLtisvNdNAOBg2QDQ='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-02+FegXEcpSYQIt4HyKaI0c2wlZ02lA/PTNlTE2ABnY=' 'wasm-unsafe-eval'; style-src 'sha256-k363yUQzynwFID8vkacTTQi7uemLtisvNdNAOBg2QDQ='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="DealCleared Match: check whether you and another party hold the same secret, revealing only Same or Different. Runs offline in your browser.">
@@ -23323,6 +23323,7 @@ o3DxuuSo/EGD/dlv4Yp6Ly10lgcfDQleA3YscPdApSynb1dBqKp036BYZANKx8Q8U66vXxgEFbHjbSiG
 <script>(function () {
 var defs = Object.create(null);
 defs["src/main.js"] = function (module, exports, require) {
+// @ts-check
 'use strict';
 /**
  * Entry point of the page bundle. Exposes the modules on globalThis.dealclearedMatch (so they can be
@@ -23343,6 +23344,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
 
 };
 defs["src/core.js"] = function (module, exports, require) {
+// @ts-check
 'use strict';
 /**
  * DealCleared Match core: everything except the user interface and the Themis loader.
@@ -23373,12 +23375,33 @@ const LEDGER_KEY = 'dealcleared-match.runs.v1';
  * Exact payload sizes (bytes) of the four Secure Comparator messages produced by the pinned
  * wasm-themis 0.15.0. Anything else is rejected before it reaches Themis.
  */
+/** @type {Readonly<Record<number, number>>} */
 const STEP_PAYLOAD_BYTES = Object.freeze({ 1: 192, 2: 352, 3: 256, 4: 96 });
 
 /** Who sends which step. The initiator sends 1 and 3, the responder sends 2 and 4. */
+/** @type {Readonly<Record<number, Role>>} */
 const STEP_SENDER = Object.freeze({ 1: 'initiator', 2: 'responder', 3: 'initiator', 4: 'responder' });
 
+/**
+ * @typedef {'initiator'|'responder'} Role
+ * @typedef {'same'|'different'} Result
+ * @typedef {{ok: false, error: string}} Failure
+ * @typedef {{id: string, label: string, options: readonly string[]}} SchemaField
+ * @typedef {{id: string, version: number, title: string, fields: readonly SchemaField[]}} Schema
+ * @typedef {{dealRef: string, canonicalSecret: string, nonceHex: string, commitment: string, line: string}} Commitment
+ * @typedef {{dealRef: string, runId: string, step: number, payload: Uint8Array}} Message
+ * @typedef {{getItem(k: string): string|null, setItem(k: string, v: string): void, removeItem(k: string): void}} StorageLike
+ * @typedef {{runs: number, max: number, allowed: boolean, needsRetryConsent: boolean, refused: boolean, storageAvailable: boolean}} LedgerStatus
+ * @typedef {{append(secret: Uint8Array): void, begin(): Uint8Array, proceed(msg: Uint8Array): Uint8Array|undefined,
+ *   complete(): boolean, compareEqual(): boolean, destroy(): void}} Comparator
+ *   The subset of Themis SecureComparator used here.
+ */
+
 class MatchError extends Error {
+  /**
+   * @param {string} code short machine-readable reason, e.g. "wrong-deal"
+   * @param {string} message explanation for the user
+   */
   constructor(code, message) {
     super(message);
     this.name = 'MatchError';
@@ -23388,8 +23411,13 @@ class MatchError extends Error {
 
 /* ------------------------------------------------------------------ bytes */
 
+/** @type {(s: string) => Uint8Array} */
 const utf8 = (s) => new TextEncoder().encode(s);
 
+/**
+ * @param {Uint8Array[]} parts
+ * @returns {Uint8Array}
+ */
 function concatBytes(parts) {
   let len = 0;
   for (const p of parts) len += p.length;
@@ -23402,7 +23430,11 @@ function concatBytes(parts) {
   return out;
 }
 
-/** Unambiguous framing: each field is a 4-byte big-endian length followed by its bytes. */
+/**
+ * Unambiguous framing: each field is a 4-byte big-endian length followed by its bytes.
+ * @param {(string|Uint8Array)[]} fields
+ * @returns {Uint8Array}
+ */
 function lengthPrefixed(fields) {
   const parts = [];
   for (const f of fields) {
@@ -23414,12 +23446,20 @@ function lengthPrefixed(fields) {
   return concatBytes(parts);
 }
 
+/**
+ * @param {Uint8Array} bytes
+ * @returns {string} lowercase hexadecimal
+ */
 function toHex(bytes) {
   let s = '';
   for (const b of bytes) s += b.toString(16).padStart(2, '0');
   return s;
 }
 
+/**
+ * @param {string} hex lowercase hexadecimal
+ * @returns {Uint8Array}
+ */
 function fromHex(hex) {
   if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
     throw new MatchError('bad-hex', 'Expected lowercase hexadecimal.');
@@ -23429,12 +23469,20 @@ function fromHex(hex) {
   return out;
 }
 
+/**
+ * @param {Uint8Array} bytes
+ * @returns {string} unpadded base64url
+ */
 function toBase64Url(bytes) {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/**
+ * @param {string} s canonical unpadded base64url
+ * @returns {Uint8Array}
+ */
 function fromBase64Url(s) {
   if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) {
     throw new MatchError('bad-base64', 'The message contains characters that do not belong in it.');
@@ -23450,12 +23498,20 @@ function fromBase64Url(s) {
   return out;
 }
 
+/**
+ * @param {number} n
+ * @returns {Uint8Array}
+ */
 function randomBytes(n) {
   const out = new Uint8Array(n);
   globalThis.crypto.getRandomValues(out);
   return out;
 }
 
+/**
+ * @param {Uint8Array} bytes
+ * @returns {Promise<Uint8Array>}
+ */
 async function sha256(bytes) {
   if (!globalThis.crypto || !globalThis.crypto.subtle) {
     throw new MatchError(
@@ -23463,9 +23519,14 @@ async function sha256(bytes) {
       'This browser does not provide SHA-256 (Web Crypto). Open the page over https or as a local file in a current browser.'
     );
   }
-  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', /** @type {BufferSource} */ (bytes)));
 }
 
+/**
+ * @param {Uint8Array} a
+ * @param {Uint8Array} b
+ * @returns {boolean}
+ */
 function bytesEqual(a, b) {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -23480,6 +23541,8 @@ const DEAL_REF_RE = /^[A-Z0-9](?:[A-Z0-9_-]{0,62}[A-Z0-9])?$/;
 /**
  * Deal reference: trimmed and upper-cased. Letters, digits, '-' and '_' only, 1 to 64 characters,
  * starting and ending with a letter or digit. (No spaces, so it survives copy-paste intact.)
+ * @param {unknown} input
+ * @returns {{ok: true, value: string} | Failure}
  */
 function normaliseDealRef(input) {
   const v = String(input == null ? '' : input).trim().toUpperCase();
@@ -23570,7 +23633,6 @@ function punycodeDecodeLabel(input) {
 
 /**
  * @typedef {{ok: true, value: string, dropped: string, international: boolean, unicode: string}} DomainOk
- * @typedef {{ok: false, error: string}} Failure
  */
 
 /**
@@ -23648,13 +23710,13 @@ function normaliseDomain(input) {
     }
     international = true;
     const decoded = punycodeDecodeLabel(l.slice(4));
-    if (decoded === null || !/[^\x00-\x7f]/.test(decoded)) return invalidIdn;
+    if (decoded === null || ![...decoded].some((ch) => /** @type {number} */ (ch.codePointAt(0)) > 0x7f)) return invalidIdn;
     unicodeLabels.push(decoded);
   }
   const unicode = unicodeLabels.join('.');
   if (international) {
     // The Unicode form must convert back to exactly the ASCII form we compare.
-    let back = null;
+    let back;
     try {
       back = new URL('http://' + unicode + '/').hostname;
     } catch (e) {
@@ -23696,8 +23758,13 @@ const SCHEMA_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 const FIELD_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
 const OPTION_RE = /^[A-Za-z0-9_.+-](?:[A-Za-z0-9 _.+-]{0,62}[A-Za-z0-9_.+-])?$/;
 
-/** Validate a schema (object or JSON text) and return a normalised, frozen copy. */
+/**
+ * Validate a schema (object or JSON text) and return a normalised, frozen copy.
+ * @param {unknown} input a schema object, or its JSON text
+ * @returns {Schema}
+ */
 function parseSchema(input) {
+  /** @type {any} */
   let obj = input;
   if (typeof input === 'string') {
     try {
@@ -23706,6 +23773,7 @@ function parseSchema(input) {
       throw new MatchError('bad-schema', 'The schema is not valid JSON.');
     }
   }
+  /** @type {(m: string) => never} */
   const fail = (m) => {
     throw new MatchError('bad-schema', m);
   };
@@ -23720,7 +23788,7 @@ function parseSchema(input) {
     fail('Schema "fields" must list between 1 and 20 fields.');
   }
   const seen = new Set();
-  const fields = obj.fields.map((f, i) => {
+  const fields = obj.fields.map((/** @type {any} */ f, /** @type {number} */ i) => {
     if (!f || typeof f !== 'object') fail(`Field ${i + 1} must be an object.`);
     if (typeof f.id !== 'string' || !FIELD_ID_RE.test(f.id)) {
       fail(`Field ${i + 1} needs an "id" of lower-case letters, digits, "-" or "_".`);
@@ -23733,7 +23801,7 @@ function parseSchema(input) {
       fail(`Field "${f.id}" must have between 2 and 500 options.`);
     }
     const optSeen = new Set();
-    const options = f.options.map((o) => {
+    const options = f.options.map((/** @type {unknown} */ o) => {
       if (typeof o !== 'string' || !OPTION_RE.test(o)) {
         fail(`Field "${f.id}" has an option that is not plain letters, digits, spaces or "_.+-".`);
       }
@@ -23747,7 +23815,11 @@ function parseSchema(input) {
   return Object.freeze({ id: obj.id, version: obj.version, title, fields: Object.freeze(fields) });
 }
 
-/** Canonical JSON of the parts of a schema that affect matching (not titles or labels). */
+/**
+ * Canonical JSON of the parts of a schema that affect matching (not titles or labels).
+ * @param {Schema} schema
+ * @returns {string}
+ */
 function schemaCanonical(schema) {
   return JSON.stringify({
     id: schema.id,
@@ -23756,7 +23828,11 @@ function schemaCanonical(schema) {
   });
 }
 
-/** Short fingerprint (first 16 hex characters of SHA-256) so both sides can check they agree. */
+/**
+ * Short fingerprint (first 16 hex characters of SHA-256) so both sides can check they agree.
+ * @param {Schema} schema
+ * @returns {Promise<string>} 16 hexadecimal characters
+ */
 async function schemaFingerprint(schema) {
   return toHex(await sha256(utf8('dealcleared-match-schema-v1\n' + schemaCanonical(schema)))).slice(0, 16);
 }
@@ -23765,6 +23841,9 @@ async function schemaFingerprint(schema) {
  * Canonical form of a fields entry:
  *   fields:<schema id>@<version>#<schema fingerprint>;<field id>=<value>;...
  * Fields always appear in schema order. Every value must be one of the schema's options.
+ * @param {unknown} schemaInput
+ * @param {Record<string, string> | null | undefined} values field id to chosen option
+ * @returns {Promise<{ok: true, value: string, readback: string, fingerprint: string} | Failure>}
  */
 async function normaliseFields(schemaInput, values) {
   const schema = parseSchema(schemaInput);
@@ -23786,12 +23865,20 @@ async function normaliseFields(schemaInput, values) {
   };
 }
 
-/** Canonical secret string for a domain entry. */
+/**
+ * Canonical secret string for a domain entry.
+ * @param {string} normalisedDomain
+ * @returns {string}
+ */
 function domainSecret(normalisedDomain) {
   return 'domain:' + normalisedDomain;
 }
 
-/** Human-readable read-back of a canonical secret string. */
+/**
+ * Human-readable read-back of a canonical secret string.
+ * @param {string} canonical
+ * @returns {string}
+ */
 function describeSecret(canonical) {
   if (canonical.startsWith('domain:')) {
     const d = normaliseDomain(canonical.slice(7));
@@ -23804,6 +23891,9 @@ function describeSecret(canonical) {
 /**
  * The exact bytes handed to Secure Comparator. The deal reference is bound in, so the same
  * secret under two different deal references never compares as equal.
+ * @param {string} dealRef
+ * @param {string} canonicalSecret
+ * @returns {Uint8Array}
  */
 function comparedSecretBytes(dealRef, canonicalSecret) {
   return lengthPrefixed([SECRET_DOMAIN, dealRef, canonicalSecret]);
@@ -23815,6 +23905,10 @@ function comparedSecretBytes(dealRef, canonicalSecret) {
  * Sealed fingerprint (commitment):
  *   SHA-256( LP("dealcleared-match-commit-v1") || LP(deal ref) || LP(canonical secret) || LP(nonce) )
  * where LP(x) is a 4-byte big-endian length followed by x, and nonce is 32 random bytes.
+ * @param {string} dealRef
+ * @param {string} canonicalSecret
+ * @param {Uint8Array} nonce 32 bytes
+ * @returns {Promise<string>} 64 hexadecimal characters
  */
 async function computeCommitment(dealRef, canonicalSecret, nonce) {
   if (!(nonce instanceof Uint8Array) || nonce.length !== NONCE_BYTES) {
@@ -23823,11 +23917,20 @@ async function computeCommitment(dealRef, canonicalSecret, nonce) {
   return toHex(await sha256(lengthPrefixed([COMMIT_DOMAIN, dealRef, canonicalSecret, nonce])));
 }
 
+/**
+ * @param {string} dealRef
+ * @param {string} commitmentHex
+ * @returns {string}
+ */
 function formatCommitment(dealRef, commitmentHex) {
   return `${COMMIT_PREFIX}|${dealRef}|${commitmentHex}`;
 }
 
-/** Parse a posted fingerprint line, e.g. "DEALCLEARED-COMMIT-V1|DEAL-001|<64 hex>". */
+/**
+ * Parse a posted fingerprint line, e.g. "DEALCLEARED-COMMIT-V1|DEAL-001|<64 hex>".
+ * @param {unknown} text
+ * @returns {{dealRef: string, commitment: string}}
+ */
 function parseCommitment(text) {
   const t = String(text == null ? '' : text).replace(/\s+/g, '');
   const m = /^DEALCLEARED-COMMIT-V1\|([^|]+)\|([0-9a-fA-F]{64})$/.exec(t);
@@ -23842,14 +23945,23 @@ function parseCommitment(text) {
   return { dealRef: m[1], commitment: m[2].toLowerCase() };
 }
 
-/** Create a commitment with a fresh 32-byte nonce. */
+/**
+ * Create a commitment with a fresh 32-byte nonce.
+ * @param {string} dealRef
+ * @param {string} canonicalSecret
+ * @returns {Promise<Commitment>}
+ */
 async function createCommitment(dealRef, canonicalSecret) {
   const nonce = randomBytes(NONCE_BYTES);
   const commitment = await computeCommitment(dealRef, canonicalSecret, nonce);
   return { dealRef, canonicalSecret, nonceHex: toHex(nonce), commitment, line: formatCommitment(dealRef, commitment) };
 }
 
-/** The private "opening" a user keeps; revealing it later proves what they entered. */
+/**
+ * The private "opening" a user keeps; revealing it later proves what they entered.
+ * @param {Commitment} c
+ * @returns {string}
+ */
 function formatOpening(c) {
   return [
     OPENING_HEADER,
@@ -23861,6 +23973,10 @@ function formatOpening(c) {
   ].join('\n');
 }
 
+/**
+ * @param {unknown} text
+ * @returns {{dealRef: string, canonicalSecret: string, nonceHex: string, commitment: string|null}}
+ */
 function parseOpening(text) {
   const lines = String(text == null ? '' : text)
     .replace(/\r\n?/g, '\n')
@@ -23871,6 +23987,7 @@ function parseOpening(text) {
     throw new MatchError('bad-opening', 'That is not a DealCleared Match opening. It should start with DEALCLEARED-OPENING-V1.');
   };
   if (lines[0] !== OPENING_HEADER) bad();
+  /** @type {Record<string, string>} */
   const kv = {};
   for (const l of lines.slice(1)) {
     const i = l.indexOf(':');
@@ -23887,6 +24004,9 @@ function parseOpening(text) {
 /**
  * Verify an opening against a posted fingerprint line.
  * Returns { valid, reason, dealRef, secret }.
+ * @param {unknown} commitmentLine
+ * @param {unknown} openingText
+ * @returns {Promise<{valid: boolean, reason: string, dealRef?: string, secret?: string}>}
  */
 async function verifyOpening(commitmentLine, openingText) {
   const c = parseCommitment(commitmentLine);
@@ -23907,13 +24027,20 @@ async function verifyOpening(commitmentLine, openingText) {
  * chk is the first 8 hex characters of SHA-256 of everything before "|chk=". It catches
  * copy-paste damage; it is not a security feature (Secure Comparator protects the content).
  * All whitespace is ignored when reading, so line-wrapping by a chat app does no harm.
+ * @param {Message} m
+ * @returns {Promise<string>}
  */
-async function encodeMessage({ dealRef, runId, step, payload }) {
+async function encodeMessage(m) {
+  const { dealRef, runId, step, payload } = m;
   const body = `${PROTOCOL}|${PROTOCOL_VERSION}|${dealRef}|run=${runId}|step=${step}/${TOTAL_STEPS}|${toBase64Url(payload)}`;
   const chk = toHex(await sha256(utf8(body))).slice(0, 8);
   return `${body}|chk=${chk}`;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {Promise<Message>}
+ */
 async function decodeMessage(text) {
   const t = String(text == null ? '' : text).replace(/\s+/g, '');
   if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
@@ -23949,6 +24076,10 @@ async function decodeMessage(text) {
 
 /* ------------------------------------------------------------ run limit */
 
+/**
+ * @param {StorageLike | null | undefined} storage
+ * @returns {StorageLike | null}
+ */
 function safeStorage(storage) {
   if (storage === null) return null;
   try {
@@ -23972,12 +24103,14 @@ function safeStorage(storage) {
  * party to take part live.
  */
 class RunLedger {
+  /** @param {StorageLike | null} [storage] defaults to globalThis.localStorage; null means no storage */
   constructor(storage) {
     this.storage = safeStorage(storage);
   }
   get available() {
     return this.storage !== null;
   }
+  /** @returns {Record<string, {count?: number, at?: string[]}>} */
   _read() {
     if (!this.storage) return {};
     try {
@@ -23987,15 +24120,25 @@ class RunLedger {
       return {};
     }
   }
+  /** @param {Record<string, {count?: number, at?: string[]}>} obj */
   _write(obj) {
     if (!this.storage) return;
     this.storage.setItem(LEDGER_KEY, JSON.stringify(obj));
   }
+  /**
+   * @param {string} dealRef
+   * @returns {number}
+   */
   runs(dealRef) {
     const e = this._read()[dealRef];
-    return e && Number.isInteger(e.count) && e.count > 0 ? e.count : 0;
+    const c = e && e.count;
+    return typeof c === 'number' && Number.isInteger(c) && c > 0 ? c : 0;
   }
-  /** { runs, max, allowed, needsRetryConsent, refused, storageAvailable } */
+  /**
+   * { runs, max, allowed, needsRetryConsent, refused, storageAvailable }
+   * @param {string} dealRef
+   * @returns {LedgerStatus}
+   */
   status(dealRef) {
     const runs = this.runs(dealRef);
     return {
@@ -24007,7 +24150,12 @@ class RunLedger {
       storageAvailable: this.available,
     };
   }
-  /** Throw MatchError if a new run of this deal is not allowed now. Records nothing. */
+  /**
+   * Throw MatchError if a new run of this deal is not allowed now. Records nothing.
+   * @param {string} dealRef
+   * @param {{retryAgreed?: boolean}} [opts]
+   * @returns {LedgerStatus}
+   */
   assertAllowed(dealRef, { retryAgreed = false } = {}) {
     const st = this.status(dealRef);
     if (st.refused) {
@@ -24024,7 +24172,12 @@ class RunLedger {
     }
     return st;
   }
-  /** Check the policy and, if allowed, record a new run. Throws MatchError if refused. */
+  /**
+   * Check the policy and, if allowed, record a new run. Throws MatchError if refused.
+   * @param {string} dealRef
+   * @param {{retryAgreed?: boolean, now?: Date}} [opts]
+   * @returns {LedgerStatus}
+   */
   begin(dealRef, { retryAgreed = false, now = new Date() } = {}) {
     const st = this.assertAllowed(dealRef, { retryAgreed });
     const all = this._read();
@@ -24056,7 +24209,7 @@ class Session {
    * @param {'initiator'|'responder'} o.role
    * @param {string} o.dealRef        normalised deal reference
    * @param {string} o.canonicalSecret canonical secret string
-   * @param {() => object} o.createComparator returns a fresh Themis SecureComparator
+   * @param {() => Comparator} o.createComparator returns a fresh Themis SecureComparator
    */
   constructor({ role, dealRef, canonicalSecret, createComparator }) {
     if (role !== 'initiator' && role !== 'responder') throw new MatchError('role', 'Unknown role.');
@@ -24065,20 +24218,26 @@ class Session {
     if (typeof canonicalSecret !== 'string' || !canonicalSecret) throw new MatchError('secret', 'Missing secret.');
     this.role = role;
     this.dealRef = dealRef;
+    /** @type {string|null} */
     this.runId = null;
-    this.state = 'new'; // new | waiting | done | failed
+    /** @type {'new'|'waiting'|'done'|'failed'} */
+    this.state = 'new';
     this.expectStep = role === 'initiator' ? 2 : 1;
-    this.result = null; // 'same' | 'different'
-    this.transcript = []; // the four blocks, in order, without whitespace
+    /** @type {Result|null} */
+    this.result = null;
+    /** @type {string[]} the four blocks, in order, without whitespace */
+    this.transcript = [];
+    /** @type {Comparator|null} */
     this.comparator = createComparator();
     this.comparator.append(comparedSecretBytes(dealRef, canonicalSecret));
   }
 
+  /** @returns {Promise<string>} block 1 */
   async start() {
     if (this.role !== 'initiator') throw new MatchError('role', 'Only the side that starts can create the first block.');
     if (this.state !== 'new') throw new MatchError('state', 'This run has already started.');
     this.runId = toHex(randomBytes(RUN_ID_BYTES));
-    const payload = this._guard(() => this.comparator.begin());
+    const payload = this._guard(() => this._cmp().begin());
     this.state = 'waiting';
     const block = await encodeMessage({ dealRef: this.dealRef, runId: this.runId, step: 1, payload });
     this.transcript.push(block);
@@ -24088,6 +24247,8 @@ class Session {
   /**
    * Fully check an incoming block against this run without touching the comparator.
    * Returns the decoded message, or throws MatchError (the user can paste again).
+   * @param {unknown} text
+   * @returns {Promise<Message>}
    */
   async check(text) {
     if (this.state === 'done') throw new MatchError('state', 'This run is finished.');
@@ -24119,6 +24280,7 @@ class Session {
    * Check code: a short hash of all four blocks exactly as this side sent and received them.
    * Both sides read it out to each other. If anyone changed, replaced or relayed blocks through
    * a second run, the two codes differ. Available once the run is done.
+   * @returns {Promise<string|null>} e.g. "4F2A-91C0-7B3E", or null before the run is done
    */
   async checkCode() {
     if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
@@ -24126,12 +24288,16 @@ class Session {
     return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
   }
 
-  /** Returns { outgoing: string|null, result: 'same'|'different'|null }. */
+  /**
+   * Returns { outgoing: string|null, result: 'same'|'different'|null }.
+   * @param {unknown} text
+   * @returns {Promise<{outgoing: string|null, result: Result|null}>}
+   */
   async receive(text) {
     const msg = await this.check(text);
     if (this.runId === null) this.runId = msg.runId;
     this.transcript.push(String(text).replace(/\s+/g, ''));
-    const reply = this._guard(() => this.comparator.proceed(msg.payload));
+    const reply = this._guard(() => this._cmp().proceed(msg.payload));
     let outgoing = null;
     const nextStep = msg.step + 1;
     if (nextStep <= TOTAL_STEPS) {
@@ -24148,6 +24314,20 @@ class Session {
     return { outgoing, result: this.result };
   }
 
+  /**
+   * The live comparator. Inside _guard and _finish, a destroyed one fails the run closed.
+   * @returns {Comparator}
+   */
+  _cmp() {
+    if (!this.comparator) throw new MatchError('state', 'This run has ended.');
+    return this.comparator;
+  }
+
+  /**
+   * @template T
+   * @param {() => T} fn
+   * @returns {T}
+   */
   _guard(fn) {
     try {
       return fn();
@@ -24160,8 +24340,8 @@ class Session {
   _finish() {
     let equal;
     try {
-      if (!this.comparator.complete()) throw new Error('not complete');
-      equal = this.comparator.compareEqual();
+      if (!this._cmp().complete()) throw new Error('not complete');
+      equal = this._cmp().compareEqual();
     } catch (e) {
       this._fail();
       throw new MatchError('protocol', 'The comparison did not complete. No result was produced.');
@@ -24232,6 +24412,7 @@ module.exports = {
 
 };
 defs["src/themis.js"] = function (module, exports, require) {
+// @ts-check
 'use strict';
 /**
  * Loads the vendored, unmodified wasm-themis 0.15.0 without any network access.
@@ -24246,11 +24427,14 @@ const { sha256, toHex, MatchError } = require('./core.js');
 const THEMIS_VERSION = '0.15.0';
 const THEMIS_WASM_SHA256 = '74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988';
 
+/** @typedef {{version: string, wasmSha256: string, createComparator: () => import('./core.js').Comparator}} Themis */
+
+/** @type {Themis|null} */
 let loaded = null;
 
 /**
  * @param {Uint8Array} wasmBytes contents of vendor/wasm-themis-0.15.0/libthemis.wasm
- * @returns {Promise<{version: string, wasmSha256: string, createComparator: () => object}>}
+ * @returns {Promise<Themis>}
  */
 async function loadThemis(wasmBytes) {
   if (loaded) return loaded;
@@ -24259,6 +24443,7 @@ async function loadThemis(wasmBytes) {
     throw new MatchError('themis-hash', `The Themis WebAssembly does not match the pinned SHA-256 (got ${digest}). Refusing to run.`);
   }
   const factory = require('../vendor/wasm-themis-0.15.0/libthemis.js');
+  /** @type {{libthemis?: unknown}} */
   const context = require('../vendor/wasm-themis-0.15.0/context.js').default;
   const lib = await new Promise((resolve, reject) => {
     // The Emscripten factory returns a promise that resolves to the initialised module.
@@ -24269,7 +24454,7 @@ async function loadThemis(wasmBytes) {
       locateFile: () => 'dealcleared-match-offline:no-external-files',
       print: () => {},
       printErr: () => {},
-      onAbort: (what) => reject(new MatchError('themis-abort', 'Themis failed to start: ' + what)),
+      onAbort: (/** @type {unknown} */ what) => reject(new MatchError('themis-abort', 'Themis failed to start: ' + what)),
     }).then(resolve, reject);
   });
   context.libthemis = lib;
@@ -24286,6 +24471,7 @@ module.exports = { loadThemis, THEMIS_VERSION, THEMIS_WASM_SHA256 };
 
 };
 defs["src/transport.js"] = function (module, exports, require) {
+// @ts-check
 'use strict';
 /**
  * Transport: how the comparison blocks travel between the two parties.
@@ -24318,6 +24504,23 @@ defs["src/transport.js"] = function (module, exports, require) {
  */
 
 /**
+ * @typedef {{dealRef: string, step: number, totalSteps: number}} SendInfo
+ * @typedef {{dealRef: string, expectStep: number, totalSteps: number}} ReceiveInfo
+ * @typedef {{
+ *   id: string,
+ *   label: string,
+ *   send(block: string, info: SendInfo): Promise<void>,
+ *   receive(info: ReceiveInfo): Promise<string>,
+ *   reportError(message: string, info: ReceiveInfo): void,
+ *   close(): void
+ * }} Transport
+ * @typedef {{
+ *   beforeFirstIncoming?: (msgText: string) => Promise<void>,
+ *   onProgress?: (event: {type: 'sent'|'received', step: number}) => void
+ * }} RunHooks
+ */
+
+/**
  * Copy-paste transport. The UI supplies the DOM-specific parts:
  *   show(block, info)      display an outgoing block for the user to copy
  *   ask(info)              Promise<string> resolving with the text the user pastes
@@ -24325,6 +24528,14 @@ defs["src/transport.js"] = function (module, exports, require) {
  *   clear()                tidy up when closed
  */
 class ManualTransport {
+  /**
+   * @param {{
+   *   show: (block: string, info: SendInfo) => void,
+   *   ask: (info: ReceiveInfo) => Promise<string>,
+   *   error: (message: string, info: ReceiveInfo) => void,
+   *   clear?: () => void
+   * }} parts
+   */
   constructor({ show, ask, error, clear }) {
     this.id = 'manual';
     this.label = 'Copy and paste (any chat)';
@@ -24334,14 +24545,17 @@ class ManualTransport {
     this._clear = clear || (() => {});
     this._closed = false;
   }
+  /** @param {string} block @param {SendInfo} info */
   async send(block, info) {
     if (this._closed) throw new Error('transport closed');
     this._show(block, info);
   }
+  /** @param {ReceiveInfo} info @returns {Promise<string>} */
   async receive(info) {
     if (this._closed) throw new Error('transport closed');
     return this._ask(info);
   }
+  /** @param {string} message @param {ReceiveInfo} info */
   reportError(message, info) {
     if (!this._closed) this._error(message, info);
   }
@@ -24351,7 +24565,11 @@ class ManualTransport {
   }
 }
 
-/** Check that an object implements the Transport interface. */
+/**
+ * Check that an object implements the Transport interface.
+ * @param {any} t
+ * @returns {Transport}
+ */
 function assertTransport(t) {
   const ok =
     t &&
@@ -24369,11 +24587,11 @@ function assertTransport(t) {
  * Drive one run over a transport until it produces a result or fails.
  *
  * @param {import('./core.js').Session} session
- * @param {object} transport
- * @param {object} hooks
- *   beforeFirstIncoming(msgText): Promise<void>  called once, when the first valid incoming block
- *        arrives and before it reaches the comparator (used to count the run). May throw to stop.
- *   onProgress(event): void  { type: 'sent'|'received', step }
+ * @param {Transport} transport
+ * @param {RunHooks} [hooks]
+ *   beforeFirstIncoming(msgText): called once, when the first valid incoming block arrives and
+ *        before it reaches the comparator (used to count the run). May throw to stop.
+ *   onProgress(event): { type: 'sent'|'received', step }
  * @returns {Promise<'same'|'different'>}
  */
 async function runOverTransport(session, transport, hooks = {}) {
@@ -24421,6 +24639,7 @@ module.exports = { ManualTransport, assertTransport, runOverTransport };
 
 };
 defs["src/ui.js"] = function (module, exports, require) {
+// @ts-check
 'use strict';
 /**
  * Browser user interface. All state lives in memory in this page. Only the run counter
@@ -24431,33 +24650,75 @@ const core = require('./core.js');
 const { loadThemis, THEMIS_VERSION } = require('./themis.js');
 const { ManualTransport, runOverTransport } = require('./transport.js');
 
+/**
+ * @typedef {import('./core.js').Role} Role
+ * @typedef {{
+ *   dealRef: string,
+ *   role: Role,
+ *   mode: string,
+ *   schema: import('./core.js').Schema,
+ *   canonical: string|null,
+ *   readback: string,
+ *   readbackNote: string,
+ *   checkCode: string|null,
+ *   commitment: import('./core.js').Commitment|null,
+ *   theirCommitment: string|null,
+ *   session: import('./core.js').Session|null,
+ *   transport: ManualTransport|null,
+ *   result: import('./core.js').Result|null,
+ *   finishedAt: Date|null
+ * }} UiState
+ */
+
+/**
+ * A value the page flow guarantees is set by now (for example, the commitment after sealing).
+ * @template T
+ * @param {T|null|undefined} v
+ * @returns {T}
+ */
+function must(v) {
+  if (v == null) throw new Error('Internal error: a step was skipped. Please start over.');
+  return v;
+}
+
+/**
+ * Start the page. Every element is looked up by id in page.html.
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ */
 function start(doc, win) {
+  /** @type {(id: string) => any} element by id (the ids are fixed in page.html) */
   const $ = (id) => doc.getElementById(id);
+  /** @type {(el: HTMLElement, on?: boolean) => void} */
   const show = (el, on = true) => {
     el.hidden = !on;
   };
+  /** @type {(id: string, msg?: string) => void} */
   const setError = (id, msg) => {
     const el = $(id);
     el.textContent = msg || '';
     show(el, !!msg);
   };
+  /** @type {(name: string) => string|null} */
   const radio = (name) => {
-    const el = doc.querySelector(`input[name="${name}"]:checked`);
+    const el = /** @type {HTMLInputElement|null} */ (doc.querySelector(`input[name="${name}"]:checked`));
     return el ? el.value : null;
   };
 
   const ledger = new core.RunLedger();
+  /** @type {import('./themis.js').Themis|null} */
   let themis = null;
   let state = freshState();
 
+  /** @returns {UiState} */
   function freshState() {
     return {
-      dealRef: null,
-      role: null,
+      dealRef: '',
+      role: 'initiator', // always chosen again in step 1 before it is used
       mode: 'domain',
       schema: core.parseSchema(core.DEFAULT_SCHEMA),
       canonical: null,
-      readback: null,
+      readback: '',
       readbackNote: '',
       checkCode: null,
       commitment: null,
@@ -24471,6 +24732,7 @@ function start(doc, win) {
 
   /* ------------------------------------------------------------ helpers */
 
+  /** @param {string} filename @param {string} text */
   function download(filename, text) {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = win.URL.createObjectURL(blob);
@@ -24483,6 +24745,7 @@ function start(doc, win) {
     win.setTimeout(() => win.URL.revokeObjectURL(url), 10000);
   }
 
+  /** @param {string} textareaId @param {HTMLButtonElement} button */
   async function copyFrom(textareaId, button) {
     const ta = $(textareaId);
     let ok = false;
@@ -24510,10 +24773,12 @@ function start(doc, win) {
     }, 1500);
   }
 
+  /** @param {string} s */
   function fileSafe(s) {
     return s.replace(/[^A-Za-z0-9_-]/g, '_');
   }
 
+  /** @param {string} id @param {boolean} locked */
   function lockSection(id, locked) {
     for (const el of $(id).querySelectorAll('input, select, textarea, button')) {
       if (el.id === 'reset') continue;
@@ -24533,10 +24798,10 @@ function start(doc, win) {
     if (!d.ok) return setError('deal-error', d.error);
     const role = radio('role');
     if (!role) return setError('deal-error', 'Choose who starts. Agree this with the other side in the chat.');
-    const mode = radio('mode');
+    const mode = radio('mode') || 'domain';
     setError('deal-error', '');
     state.dealRef = d.value;
-    state.role = role;
+    state.role = role === 'responder' ? 'responder' : 'initiator';
     state.mode = mode;
     $('deal-ref').value = d.value;
     lockSection('sec-deal', true);
@@ -24623,6 +24888,7 @@ function start(doc, win) {
       }
       state.readbackNote = notes.join(' ');
     } else {
+      /** @type {Record<string, string>} */
       const values = {};
       for (const sel of $('fields-selects').querySelectorAll('select')) values[sel.dataset.field] = sel.value;
       const r = await core.normaliseFields(state.schema, values);
@@ -24643,7 +24909,7 @@ function start(doc, win) {
   $('entry-seal').addEventListener('click', async () => {
     if (!state.canonical || !$('readback-ok').checked) return;
     state.commitment = await core.createCommitment(state.dealRef, state.canonical);
-    $('my-commit').value = state.commitment.line;
+    $('my-commit').value = must(state.commitment).line;
     // The typed entry is no longer needed; the read-back still shows what is being checked.
     $('domain-1').value = '';
     $('domain-2').value = '';
@@ -24654,9 +24920,9 @@ function start(doc, win) {
 
   /* ------------------------------------------------- 3: fingerprints */
 
-  $('my-commit-copy').addEventListener('click', (e) => copyFrom('my-commit', e.currentTarget));
+  $('my-commit-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('my-commit', /** @type {HTMLButtonElement} */ (e.currentTarget)));
   $('opening-download').addEventListener('click', () => {
-    download(`dealcleared-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(state.commitment));
+    download(`dealcleared-opening-${fileSafe(state.dealRef)}.txt`, core.formatOpening(must(state.commitment)));
   });
 
   $('seal-next').addEventListener('click', () => {
@@ -24670,7 +24936,7 @@ function start(doc, win) {
     if (theirs.dealRef !== state.dealRef) {
       return setError('seal-error', `That fingerprint is for deal ${theirs.dealRef}, but you are checking deal ${state.dealRef}.`);
     }
-    if (theirs.commitment === state.commitment.commitment) {
+    if (theirs.commitment === must(state.commitment).commitment) {
       return setError('seal-error', 'That is your own fingerprint. Paste the one the other side posted.');
     }
     setError('seal-error', '');
@@ -24718,6 +24984,7 @@ function start(doc, win) {
 
   $('compare-start').addEventListener('click', () => beginRun());
 
+  /** @param {string} text */
   function addProgress(text) {
     const li = doc.createElement('li');
     li.textContent = text;
@@ -24740,9 +25007,10 @@ function start(doc, win) {
     state.session = new core.Session({
       role: state.role,
       dealRef: state.dealRef,
-      canonicalSecret: state.canonical,
-      createComparator: themis.createComparator,
+      canonicalSecret: must(state.canonical),
+      createComparator: must(themis).createComparator,
     });
+    /** @type {((text: string) => void) | null} */
     let pending = null;
     state.transport = new ManualTransport({
       show: (block, info) => {
@@ -24813,9 +25081,10 @@ function start(doc, win) {
 
   /* ------------------------------------------------------ 5: result */
 
+  /** @param {import('./core.js').Result} result */
   async function showResult(result) {
     state.result = result;
-    state.checkCode = await state.session.checkCode();
+    state.checkCode = await must(state.session).checkCode();
     $('check-code').textContent = state.checkCode;
     state.finishedAt = new Date();
     const el = $('result-value');
@@ -24841,16 +25110,16 @@ function start(doc, win) {
       `role: ${state.role}`,
       `result: ${state.result === 'same' ? 'Same' : 'Different'}`,
       `check code: ${state.checkCode}`,
-      `my fingerprint: ${state.commitment.line}`,
+      `my fingerprint: ${must(state.commitment).line}`,
       `their fingerprint: ${state.theirCommitment}`,
-      `finished: ${state.finishedAt.toISOString()}`,
-      `tool: DealCleared Match ${core.TOOL_VERSION}, wasm-themis ${THEMIS_VERSION}, wasm sha256 ${themis.wasmSha256}`,
+      `finished: ${must(state.finishedAt).toISOString()}`,
+      `tool: DealCleared Match ${core.TOOL_VERSION}, wasm-themis ${THEMIS_VERSION}, wasm sha256 ${must(themis).wasmSha256}`,
       '',
     ];
     download(`dealcleared-record-${fileSafe(state.dealRef)}.txt`, lines.join('\n'));
   });
 
-  $('out-copy').addEventListener('click', (e) => copyFrom('out-block', e.currentTarget));
+  $('out-copy').addEventListener('click', (/** @type {MouseEvent} */ e) => copyFrom('out-block', /** @type {HTMLButtonElement} */ (e.currentTarget)));
 
   /* ---------------------------------------------------------- reset */
 
@@ -24907,7 +25176,7 @@ function start(doc, win) {
       const r = await core.verifyOpening($('verify-commit').value, $('verify-opening').value);
       if (r.valid) {
         out.className = 'ok-text';
-        out.textContent = `Valid. For deal ${r.dealRef}, this fingerprint was sealed over: ${core.describeSecret(r.secret)}`;
+        out.textContent = `Valid. For deal ${r.dealRef}, this fingerprint was sealed over: ${core.describeSecret(must(r.secret))}`;
       } else {
         out.className = 'error';
         out.textContent = 'Not valid. ' + r.reason;
