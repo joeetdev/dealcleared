@@ -39,6 +39,7 @@ input[type="text"], input:not([type]), textarea, select {
   border: 1px solid var(--field-line); border-radius: var(--radius); padding: 8px 10px;
 }
 input[type="file"] { max-width: 100%; font: inherit; color: var(--text); }
+::placeholder { color: var(--muted); opacity: 1; }
 textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; resize: vertical; word-break: break-all; }
 input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible {
   outline: 3px solid var(--focus); outline-offset: 2px;

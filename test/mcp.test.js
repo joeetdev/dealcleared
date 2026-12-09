@@ -43,6 +43,15 @@ test('MCP: initialize and tools/list expose exactly the six tools, with schemas'
     assert.strictEqual((await A.request('no/such/method', {})).error.code, -32601);
     const unknownArg = await A.call('result', { deal_ref: 'DEAL-001', entry: 'x' });
     assert.ok(unknownArg.isError && /Unknown argument/.test(unknownArg.text));
+    // Re-review finding 4.2: malformed requests are answered with an error and never crash the
+    // server, so a deal prepared earlier survives them.
+    await A.ok('prepare', { deal_ref: 'DEAL-009', entry: 'example.com' });
+    assert.strictEqual((await A.request('tools/call', { name: { toString: 1 } })).error.code, -32602);
+    assert.strictEqual((await A.request('tools/call', { name: ['prepare'] })).error.code, -32602);
+    assert.ok((await A.request('tools/call', null)).error);
+    assert.ok((await A.request('tools/call', { name: 'prepare', arguments: 'x' })).error);
+    const still = await A.call('result', { deal_ref: 'DEAL-009' });
+    assert.ok(still.isError && /no result yet/.test(still.text), 'the server and its deal must still be alive');
   });
 });
 

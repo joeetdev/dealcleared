@@ -121,6 +121,8 @@ test('tests and scripts cannot pass vacuously', () => {
   const e2e = read('test/browser/e2e.js').toString();
   assert.strictEqual((e2e.match(/process\.exit\(0\)/g) || []).length, 1);
   assert.ok(/if \(process\.env\.DCM_E2E_SKIP === '1'\) \{\s*console\.log\('SKIPPED[^']*'\);\s*process\.exit\(0\);/.test(e2e));
+  // The runner fails if the process exits before the suite has reported (re-review 4.5).
+  assert.match(read('test/run.js').toString(), /process\.on\('exit'[\s\S]*if \(!finished\)[\s\S]*process\.exitCode = 1/);
   // Every test file is registered with an expected count in the runner.
   const runner = read('test/run.js').toString();
   for (const f of fs.readdirSync(path.join(ROOT, 'test')).filter((x) => x.endsWith('.test.js'))) assert.ok(runner.includes(`'${f}':`), `${f} is not in test/run.js`);

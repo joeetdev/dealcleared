@@ -49,6 +49,11 @@ class McpClient {
         } else this.stdoutNoise.push(line);
       }
     });
+    // If the server dies, answer every outstanding request with an error at once.
+    this.proc.on('close', () => {
+      for (const [id, w] of this.waiting) w({ jsonrpc: '2.0', id, error: { code: -1, message: 'server exited' } });
+      this.waiting.clear();
+    });
     this.proc.stderr.setEncoding('utf8');
     this.proc.stderr.on('data', (c) => {
       this.stderr += c;
@@ -58,6 +63,7 @@ class McpClient {
   request(method, params) {
     const id = this.nextId++;
     const p = new Promise((resolve, reject) => {
+      if (this.proc.exitCode !== null) return reject(new Error(`server exited before ${method}; stderr: ${this.stderr}`));
       const timer = setTimeout(() => reject(new Error(`timeout waiting for ${method}; stderr: ${this.stderr}`)), 30000);
       this.waiting.set(id, (m) => {
         clearTimeout(timer);
@@ -89,9 +95,14 @@ class McpClient {
     if (r.isError) throw new Error(`${name} failed: ${r.text}`);
     return r.data;
   }
+  /** Close stdin and wait for the server to exit (at most 10 s; a server that already died is fine). */
   async close() {
+    if (this.proc.exitCode !== null || this.proc.signalCode !== null) return;
+    const exited = new Promise((r) => this.proc.once('close', r));
     this.proc.stdin.end();
-    await new Promise((r) => this.proc.on('close', r));
+    const timer = setTimeout(() => this.proc.kill('SIGKILL'), 10000);
+    await exited;
+    clearTimeout(timer);
   }
   /** Network-trap lines written by test/network-trap.js. */
   trapHits() {

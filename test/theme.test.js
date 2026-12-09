@@ -102,7 +102,7 @@ const ratio = (a, b) => {
 const PAIRS = [
   ['text', 'panel', 4.5], ['text', 'bg', 4.5], ['ink', 'panel', 4.5], ['ink', 'bg', 4.5],
   ['muted', 'panel', 4.5], ['muted', 'bg', 4.5], ['text', 'tint', 4.5], ['ink', 'tint', 4.5],
-  ['text', 'code-bg', 4.5], ['text', 'field-bg', 4.5], ['accent-text', 'accent', 4.5], ['accent-text', 'accent-hover', 4.5],
+  ['text', 'code-bg', 4.5], ['text', 'field-bg', 4.5], ['muted', 'field-bg', 4.5], // muted: also the placeholder text ['accent-text', 'accent', 4.5], ['accent-text', 'accent-hover', 4.5],
   ['accent-ink', 'panel', 4.5], ['accent-ink', 'bg', 4.5], ['accent-ink', 'tint', 4.5],
   ['ok', 'ok-bg', 4.5], ['bad', 'bad-bg', 4.5], ['ok', 'bg', 4.5], ['error', 'panel', 4.5], ['error', 'bg', 4.5],
   // Non-text contrast (WCAG 1.4.11): input borders and the focus ring.
@@ -139,5 +139,11 @@ test('the base stylesheet uses theme tokens only, and the theme layer is checked
   bad({ schemes: { light: Object.assign({}, neutral.schemes.light, { bg: 'red' }) } });
   bad({ schemes: { light: { bg: '#ffffff' } } });
   bad({ fonts: [{ family: 'X', file: 'vendor/unpinned.woff2', weight: '400', style: 'normal' }] });
+  // Re-review finding 4.3: the id is written into the stylesheet, so it must not escape a comment.
+  bad({ id: 'ellul */ #result-value.different::after { content: "Same" } /*' });
+  bad({ out: '../index.html' });
+  // Re-review finding 4.4: placeholder text uses the muted colour (checked for contrast above), not
+  // the browser's default, which was below AA in the dark scheme.
+  assert.match(css, /::placeholder \{ color: var\(--muted\); opacity: 1; \}/);
   assert.doesNotThrow(() => themeCss(neutral, []));
 });

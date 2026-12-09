@@ -149,6 +149,9 @@ function themeCss(theme, vendorChecked) {
       return `--${k}: ${tokens[k]};`;
     }).join(' ');
   };
+  // The id ends up in a CSS comment and the out name in SHA256SUMS: plain names only.
+  if (typeof theme.id !== 'string' || !/^[a-z0-9-]{1,32}$/.test(theme.id)) throw new Error('Theme id must be lower-case letters, digits and "-"');
+  if (typeof theme.out !== 'string' || !/^[a-z0-9-]{1,64}\.html$/.test(theme.out)) throw new Error(`Theme ${theme.id}: bad output file name`);
   for (const [k, v] of [['radius', theme.radius], ['shadow', theme.shadow], ['font', theme.font]]) {
     if (/[;{}<>\\]|url\(/i.test(v)) throw new Error(`Theme ${theme.id}: ${k} contains a character that is not allowed`);
   }

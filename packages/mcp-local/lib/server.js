@@ -130,10 +130,12 @@ async function handle(service, msg) {
     case 'tools/list':
       return ok({ tools: TOOLS });
     case 'tools/call': {
-      const name = msg.params && msg.params.name;
-      const args = (msg.params && msg.params.arguments) || {};
+      const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
+      const name = params.name;
+      if (typeof name !== 'string') return fail(-32602, 'params.name must be a string');
+      const args = params.arguments == null ? {} : params.arguments;
       const tool = TOOLS.find((t) => t.name === name);
-      if (!tool) return fail(-32602, `Unknown tool: ${name}`);
+      if (!tool) return fail(-32602, `Unknown tool: ${name.slice(0, 64)}`);
       if (typeof args !== 'object' || Array.isArray(args)) return fail(-32602, 'arguments must be an object');
       const allowed = Object.keys(tool.inputSchema.properties);
       const extra = Object.keys(args).filter((k) => !allowed.includes(k));
@@ -189,7 +191,13 @@ async function serve(input, output, opts = {}) {
         write({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Batches are not supported' } });
         return;
       }
-      write(await handle(service, msg));
+      // One bad message must never take down the server (and every deal in progress with it).
+      try {
+        write(await handle(service, msg));
+      } catch (e) {
+        process.stderr.write(`dealcleared-match-mcp: ${e && /** @type {Error} */ (e).stack ? /** @type {Error} */ (e).stack : e}\n`);
+        write({ jsonrpc: '2.0', id: typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : null, error: { code: -32603, message: 'Internal error' } });
+      }
     });
   };
   input.setEncoding('utf8');

@@ -353,7 +353,7 @@ function start(doc, win) {
   async function beginRun() {
     if (state.session) return;
     setError('compare-error', '');
-    const retryAgreed = $('retry-agreed').checked;
+    let retryAgreed = $('retry-agreed').checked;
     if (state.role === 'initiator') {
       try {
         ledger.assertAllowed(state.dealRef, { retryAgreed });
@@ -405,9 +405,15 @@ function start(doc, win) {
     };
     try {
       const result = await runOverTransport(state.session, state.transport, {
+        // Check the limit as soon as the other side's first valid block arrives (records nothing),
+        // then record the run only when this side is about to learn or reveal the result.
         beforeFirstIncoming: async () => {
-          ledger.begin(state.dealRef, { retryAgreed: $('retry-agreed').checked });
+          retryAgreed = $('retry-agreed').checked;
+          ledger.assertAllowed(state.dealRef, { retryAgreed });
           $('retry-agreed').disabled = true;
+        },
+        countRun: async () => {
+          ledger.begin(state.dealRef, { retryAgreed });
           refreshLimit();
         },
         onProgress: (ev) => addProgress(ev.type === 'sent' ? `Step ${ev.step}: block ready to send.` : `Step ${ev.step}: block received and checked.`),

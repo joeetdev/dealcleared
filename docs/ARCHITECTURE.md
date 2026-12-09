@@ -38,9 +38,13 @@ browser and in Node 20 or later; the tests, the MCP server and the page all use 
    `DEALCLEARED|v1|<deal>|run=<id>|step=<n>/4|<payload>|chk=<8 hex>`.
    `Session.check()` rejects blocks that are damaged, for another deal or run, out of order or
    your own, *before* they reach the comparator, so a mistaken paste costs nothing.
-4. **Count.** `runOverTransport()` calls the `beforeFirstIncoming` hook once, when the first valid
-   block from the other side arrives; the page and the MCP server use it to record the run in the
-   `RunLedger` (one run per deal, plus one agreed retry).
+4. **Count.** `runOverTransport()` calls the `beforeFirstIncoming` hook when the first valid block
+   from the other side arrives (the page and the MCP server only *check* the run limit there), and
+   the `countRun` hook at `COUNT_STEP` for this side, after Secure Comparator has accepted the block
+   and before the side can learn or reveal the result: block 2 for the initiator (its reply, block 3,
+   lets the responder learn the result), block 3 for the responder. That is where the run is
+   recorded in the `RunLedger` (one run per deal, plus one agreed retry). A stale or replayed block 1
+   therefore costs nothing; if recording fails, the run fails closed with no result.
 5. **Result.** After the last message, the comparator says equal or not: **Same** or
    **Different**. Any error from the comparator fails the run closed, never Same. Both sides then
    show a *check code*, a hash of the four blocks as each side sent and received them. Reading the

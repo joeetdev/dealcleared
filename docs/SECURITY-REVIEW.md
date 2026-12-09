@@ -16,7 +16,7 @@ relay and a curious third party. Fixed in commit `818e881`.
 | 1.2 | Tampering could make the two sides see different results, with no way to tell why. | Medium | The check codes (1.1) expose it; users are told to treat any mismatch as a failed check. |
 | 1.3 | An email address was accepted as a domain, and many people share an email domain. | Medium | Input containing `@` is refused. |
 | 1.4 | Paths were silently dropped, so `example.com/shop-a` and `example.com/shop-b` looked like a precise check. | Medium | The read-back shows what was ignored, and README and SECURITY state that only the domain is compared. |
-| 1.5 | A run was counted when the start button was pressed, so an unanswered start or a mistaken paste used up the deal. | Low | A run is counted only when the first *valid* block from the other side arrives. |
+| 1.5 | A run was counted when the start button was pressed, so an unanswered start or a mistaken paste used up the deal. | Low | A run was then counted when the first *valid* block from the other side arrived. (Refined in 1.1.0, see 4.1.) |
 | 1.6 | Both sides pressing "I start" gave a confusing error. | Low | Detected and reported as a clash; no run is used. |
 | 1.7 | The responder's retry-consent message disappeared. | Low | Kept visible. |
 | 1.8 | Entries stayed in the page after sealing and after "Start over". | Low | Cleared. |
@@ -68,4 +68,30 @@ They are stated in README and SECURITY and are not counted as open findings.
 
 ## 4. Re-review of 1.1.0
 
-Pending: to be filled in with the findings of a fresh reviewer that did not build 1.1.0.
+A fresh reviewer, which had not built any of 1.1.0, attacked the
+final state (commit `cb291d6`) as a hostile counterparty, a hostile relay and a curious third party:
+both release files, the build, the core protocol, the MCP package, and every claim in the docs
+against the code. It reproduced all four findings below. Each fix has a test that fails if the fix
+is removed (checked by reverting each fix and running its test).
+
+| # | Finding | Severity | How it was closed | Test |
+|---|---|---|---|---|
+| 4.1 | **A stale but valid block 1 used up the responder's run.** The responder accepted any valid block 1 for the deal and counted the run at once; the real initiator then rejected the responder's replies, so no comparison happened, yet the run was spent. Done twice, a relay could lock a party out of a deal. The README's "a mistaken paste does not use up a check" was true only for the side that starts. | Medium | A run is now counted at `COUNT_STEP` for each side: the last block it receives before it can learn or reveal the result (block 2 for the initiator, block 3 for the responder), and only after Secure Comparator has accepted that block (`Session.receive(text, {beforeReveal})`, `runOverTransport` hook `countRun`). The early hook only *checks* the limit. The page and the MCP server both record runs only in `countRun`. README, SECURITY (limit 4), ARCHITECTURE, API and the MCP README now say exactly this, including the remaining, inherent case: someone who poses as the other party, or replays a whole earlier exchange up to block 3, does use up a run (Themis accepts many altered or replayed messages and simply yields Different), which is part of the documented "denial" limit. | `run-limit.test.js`: "a stale or replayed block cannot use up the responder's run" (fails if the run is recorded at the first block). |
+| 4.2 | **One malformed MCP request crashed the server.** A `tools/call` whose `name` was an object with a non-callable `toString` threw while building the error text; the rejection was unhandled and Node exited, losing every deal and run in progress. | Medium | `name` must be a string (error `-32602` otherwise), non-object `params` and `arguments` are refused, and every request is handled inside a `try/catch` that answers `-32603` instead of exiting. | `mcp.test.js`: "initialize and tools/list…" sends four malformed requests and then checks that a deal prepared earlier is still there. |
+| 4.3 | **`theme.id` was written unescaped into the stylesheet.** An id such as `x */ … /*` escaped the CSS comment and injected rules (the reviewer made a Different result display as "Same" through CSS alone). The build accepted it, so SECURITY's "Themes cannot change behaviour … the build refuses anything else" was false. Reachable only by whoever edits a theme file. | Medium | The build refuses a theme id that is not `[a-z0-9-]{1,32}` and an output name that is not `[a-z0-9-]+.html`. | `theme.test.js`: "the base stylesheet uses theme tokens only, and the theme layer is checked" (comment-escape id and `../` output name must throw). |
+| 4.4 | **Placeholder text in the neutral dark scheme was 4.05:1**, below WCAG AA, and the contrast test did not check placeholders, so "every colour pair the page uses" was overstated. | Low | Placeholders use `--muted` at full opacity, and `muted` on `field-bg` is now one of the checked pairs (neutral dark: 8.0:1). | `theme.test.js`: the WCAG test includes the pair; the stylesheet test requires the `::placeholder` rule. |
+
+Found while fixing these (not by the reviewer):
+
+| # | Finding | Severity | How it was closed |
+|---|---|---|---|
+| 4.5 | If a test awaited a promise that never settles, Node's event loop emptied and `node test/run.js` **exited with code 0** after running only part of the suite, without printing a summary. | Low | The runner sets a failing exit code if the process exits before the suite has reported. `build.test.js` ("tests and scripts cannot pass vacuously") requires that guard. |
+| 4.6 | The MCP test client waited forever when a server process had already died. | Low | Outstanding requests are answered with an error when the server exits, and `close()` returns at once for a dead process (and kills a hung one after 10 s). |
+
+The reviewer also checked, and found no problem with: byte-identical rebuilds, `SHA256SUMS`, the
+pinned Themis and font hashes, the MCP package's core copy; the CSP of both files (fetch, XHR,
+WebSocket and beacon all blocked); the absence of "Ellul" from the neutral file; domain
+normalisation (`@`, paths, ports, trailing dots, `www.`, IDN and punycode) agreeing between Node
+and Chromium on 49 cases; the MCP server's line-size limit, batch refusal, no-network trap, safe
+opening file names and the opening never reaching the assistant; layout at 390 and 1280 px with
+maximum-length input; and "Start over" leaving no entry behind.

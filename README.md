@@ -17,14 +17,15 @@ There are two release files. They are the same page with the same code; only the
 
 | File | Look | SHA-256 |
 |---|---|---|
-| `dealcleared-match.html` | DealCleared (neutral, the default) | `52e063f5613c1b8b233452500645ffe43dff1a4f73dcf36ae173b1755ded4fe0` |
-| `dealcleared-match-ellul.html` | Ellul Solutions | `7fd96c8980718d3ede2b73eea578d17a2e77c7546755ae57fb8e685a0a6b6044` |
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `aba78184ca4d941d82e59b37f46f36d0e977aa46a7acb057b44772d559b2beba` |
+| `dealcleared-match-ellul.html` | Ellul Solutions | `c3d7b827cb9c9f69fd50257da3ac2c5f6dcd29bff6c08e6671115b7d7bde0f30` |
 
 Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
 
 ## How to use it safely
 
-1. **Download** the release file you want from this repository.
+1. **Download** the release file you want from this repository,
+   <https://github.com/joeetdev/dealcleared>.
 2. **Check its SHA-256** against `SHA256SUMS` (both parties should do this):
    - **Windows:** `certutil -hashfile dealcleared-match.html SHA256`
    - **macOS:** `shasum -a 256 dealcleared-match.html`
@@ -221,7 +222,7 @@ You do not need to take our word for any of this.
    node test/run.js
    ```
 
-   It should end with `ALL 99 TESTS PASSED`. The runner checks that each test file ran the expected
+   It should end with `ALL 100 TESTS PASSED`. The runner checks that each test file ran the expected
    number of tests, not just that nothing crashed. The tests cover:
    - same entries give Same, different give Different, across spelling variants;
    - different deal references never match;
@@ -274,8 +275,11 @@ You do not need to take our word for any of this.
 - **Check code:** the first 12 hex characters of
   `SHA-256(LP("dealcleared-match-check-code-v1") ‖ LP(block 1) ‖ … ‖ LP(block 4))`, over the blocks
   as sent and received (whitespace removed).
-- **Run counting:** a run counts when the first valid block arrives from the other side, so a
-  mistaken paste or an unanswered start does not use up a check.
+- **Run counting:** a run counts at the last block a side receives before it can learn or reveal
+  the result: block 2 for the side that starts, block 3 for the other side, and only after Secure
+  Comparator has accepted that block. A mistaken paste, an unanswered start, or a stale or replayed
+  block 1 does not use up a check. (The limit is still checked, without counting, as soon as the
+  first valid block arrives, so a missing retry agreement is caught early.)
 - **Storage:** only deal references and times of runs are kept, in the browser's `localStorage`.
   Entries, openings and nonces are never stored by the page.
 

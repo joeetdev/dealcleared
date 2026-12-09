@@ -43,6 +43,7 @@
  * }} Transport
  * @typedef {{
  *   beforeFirstIncoming?: (msgText: string) => Promise<void>,
+ *   countRun?: () => Promise<void>,
  *   onProgress?: (event: {type: 'sent'|'received', step: number}) => void
  * }} RunHooks
  */
@@ -117,7 +118,11 @@ function assertTransport(t) {
  * @param {Transport} transport
  * @param {RunHooks} [hooks]
  *   beforeFirstIncoming(msgText): called once, when the first valid incoming block arrives and
- *        before it reaches the comparator (used to count the run). May throw to stop.
+ *        before it reaches the comparator. Use it to check the run limit early; it records nothing.
+ *        May throw to stop.
+ *   countRun(): called once, when Secure Comparator has accepted the block at COUNT_STEP for this
+ *        side (step 2 for the initiator, step 3 for the responder), before the result can be learned
+ *        or revealed. Use it to record the run. May throw to stop; the run then fails closed.
  *   onProgress(event): { type: 'sent'|'received', step }
  * @returns {Promise<'same'|'different'>}
  */
@@ -143,7 +148,7 @@ async function runOverTransport(session, transport, hooks = {}) {
           await session.check(text);
           await hooks.beforeFirstIncoming(text);
         }
-        r = await session.receive(text);
+        r = await session.receive(text, { beforeReveal: hooks.countRun });
         firstIncoming = false;
       } catch (e) {
         if (session.state === 'failed' || !(e instanceof core.MatchError) || e.code === 'limit' || e.code === 'retry-consent' || e.code === 'both-started') throw e;

@@ -86,6 +86,11 @@ and without any server.
    phone call is better than the same chat). Users are told to compare codes and to treat any
    mismatch as a failed check. Someone who controls the chat can also pose as the other party and
    test one guess per run; comparing check codes over an independent channel exposes that too.
+   Doing so (or replaying a whole earlier exchange up to block 3) also **uses up a run** of the deal
+   for the victim, so such a person can exhaust the run limit and lock a party out of a deal without
+   learning anything. A stale or replayed block 1 alone does not count: a run is counted only when a
+   side is about to learn or reveal the result (block 2 for the side that starts, block 3 for the
+   other), after Secure Comparator has accepted it.
 5. **The run limit is a policy aid.** It is stored in the browser's `localStorage`, per deal
    reference. A party can clear it or use another browser. It stops honest mistakes and makes a
    second run a deliberate act; the real limit is that every run needs the other side live.

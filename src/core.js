@@ -37,6 +37,16 @@ const STEP_PAYLOAD_BYTES = Object.freeze({ 1: 192, 2: 352, 3: 256, 4: 96 });
 const STEP_SENDER = Object.freeze({ 1: 'initiator', 2: 'responder', 3: 'initiator', 4: 'responder' });
 
 /**
+ * The incoming step at which each side's run is counted: the last block a side receives before it
+ * can learn the result or reveal it to the other side. The initiator reveals the result by sending
+ * step 3 (in reply to step 2); the responder learns it from step 3 and reveals it in step 4. Counting
+ * happens only after Secure Comparator has accepted that block, so a stale, replayed or forged block
+ * (which the comparator rejects or which never gets that far) costs nothing.
+ * @type {Readonly<Record<Role, number>>}
+ */
+const COUNT_STEP = Object.freeze({ initiator: 2, responder: 3 });
+
+/**
  * @typedef {'initiator'|'responder'} Role
  * @typedef {'same'|'different'} Result
  * @typedef {{ok: false, error: string}} Failure
@@ -945,13 +955,24 @@ class Session {
   /**
    * Returns { outgoing: string|null, result: 'same'|'different'|null }.
    * @param {unknown} text
+   * @param {{beforeReveal?: () => Promise<void> | void}} [opts] beforeReveal is called once, at
+   *   COUNT_STEP[role], after Secure Comparator has accepted the block and before anything that
+   *   depends on the result is released. If it throws, the run fails closed with no result.
    * @returns {Promise<{outgoing: string|null, result: Result|null}>}
    */
-  async receive(text) {
+  async receive(text, opts = {}) {
     const msg = await this.check(text);
     if (this.runId === null) this.runId = msg.runId;
     this.transcript.push(String(text).replace(/\s+/g, ''));
     const reply = this._guard(() => this._cmp().proceed(msg.payload));
+    if (opts.beforeReveal && msg.step === COUNT_STEP[this.role]) {
+      try {
+        await opts.beforeReveal();
+      } catch (e) {
+        this._fail();
+        throw e;
+      }
+    }
     let outgoing = null;
     const nextStep = msg.step + 1;
     if (nextStep <= TOTAL_STEPS) {
@@ -1033,6 +1054,7 @@ module.exports = {
   LEDGER_KEY,
   STEP_PAYLOAD_BYTES,
   STEP_SENDER,
+  COUNT_STEP,
   DEFAULT_SCHEMA,
   MatchError,
   toHex,

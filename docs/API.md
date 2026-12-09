@@ -54,6 +54,7 @@ In real use the two sessions are on two machines, and the blocks travel through 
 | `LEDGER_KEY` | Storage key of the run counter. |
 | `STEP_PAYLOAD_BYTES` | Exact Themis payload size per step: `{1: 192, 2: 352, 3: 256, 4: 96}`. |
 | `STEP_SENDER` | Which role sends each step. |
+| `COUNT_STEP` | `{initiator: 2, responder: 3}`: the incoming step at which a run is counted (see `Session.receive`). |
 | `DEFAULT_SCHEMA` | The built-in example list for "fields" mode (invented values). |
 
 ### Errors
@@ -117,7 +118,7 @@ In real use the two sessions are on two machines, and the blocks travel through 
 |---|---|
 | `start()` | Initiator only: `Promise<string>`, block 1. |
 | `check(text)` | Fully validates an incoming block against this run without touching the comparator. |
-| `receive(text)` | `Promise<{outgoing, result}>`: the reply block (or `null`) and, at the end, `'same'` or `'different'`. |
+| `receive(text, {beforeReveal})` | `Promise<{outgoing, result}>`: the reply block (or `null`) and, at the end, `'same'` or `'different'`. The optional `beforeReveal` is awaited once, at `COUNT_STEP[role]`, after Secure Comparator accepted the block and before anything depending on the result is released; if it throws, the run fails closed. |
 | `checkCode()` | `Promise<string|null>`: `"XXXX-XXXX-XXXX"` once done. |
 | `role`, `dealRef`, `runId`, `state`, `expectStep`, `result`, `transcript` | Read-only state. `state` is `new`, `waiting`, `done` or `failed`. |
 | `_destroy()` | Wipes the comparator. Called automatically when a run ends; call it to abandon a run. |
@@ -134,6 +135,8 @@ In real use the two sessions are on two machines, and the blocks travel through 
   `reportError(message, info)`, `close()`.
 - `ManualTransport`: the page's copy-and-paste transport.
 - `assertTransport(t)`: throws `TypeError` unless `t` implements the interface.
-- `runOverTransport(session, transport, {beforeFirstIncoming, onProgress})`: drives one run until
-  it ends; returns `'same'` or `'different'`. Rejected blocks are reported through
+- `runOverTransport(session, transport, {beforeFirstIncoming, countRun, onProgress})`: drives one
+  run until it ends; returns `'same'` or `'different'`. `beforeFirstIncoming` runs when the first
+  valid incoming block arrives (use it to check a limit); `countRun` runs at `COUNT_STEP` (use it to
+  record the run). Rejected blocks are reported through
   `transport.reportError` and the run waits for another; comparator failures end the run.
