@@ -27,6 +27,8 @@ const OUTS = THEMES.map((t) => t.out);
 /** Files the MCP package uses unchanged; copied byte for byte into packages/mcp-local/core/. */
 const MCP_CORE_DIR = 'packages/mcp-local/core';
 const MCP_CORE_FILES = [
+  'LICENSE',
+  'NOTICE',
   'src/core.js',
   'src/themis.js',
   'src/transport.js',
