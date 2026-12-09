@@ -1,0 +1,6 @@
+# Keep every byte exactly as committed, so hashes match on every platform.
+* text=auto eol=lf
+*.wasm binary
+vendor/** -text
+index.html -text
+SHA256SUMS -text
