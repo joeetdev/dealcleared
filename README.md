@@ -11,7 +11,7 @@ Teams, email, anything).
 Release file: `index.html`, SHA-256:
 
 ```
-0820893a27f20a30e10a618be3f8376a61485ecd7a5d6544e25a126ec5df3231
+f65eab1d2547e4513f4dd9829a4036b0faa5dd95828311dcfd78f1b843bd8312
 ```
 
 (also in [`SHA256SUMS`](SHA256SUMS); see [Check you have the published version](#check-you-have-the-published-version)).
