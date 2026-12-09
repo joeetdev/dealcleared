@@ -8,7 +8,7 @@ const { test } = require('./harness.js');
 const { ROOT } = require('./helpers.js');
 
 const doc = fs.readFileSync(path.join(ROOT, 'docs/API.md'), 'utf8');
-const MODULES = { 'src/core.js': require('../src/core.js'), 'src/themis.js': require('../src/themis.js'), 'src/transport.js': require('../src/transport.js') };
+const MODULES = { 'src/core.js': require('../src/core.js'), 'src/themis.js': require('../src/themis.js'), 'src/transport.js': require('../src/transport.js'), 'src/qr.js': require('../src/qr.js') };
 
 test('docs/API.md documents every export of the core, and names nothing that does not exist', () => {
   const documented = new Set([...doc.matchAll(/`(?:new )?([A-Za-z_][A-Za-z0-9_]*)(?:\(|`)/g)].map((m) => m[1]));

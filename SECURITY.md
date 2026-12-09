@@ -50,8 +50,8 @@ and without any server.
    block, the run fails closed with no result.
 6. **No network.** The page makes no network connections. The Content-Security-Policy
    (`default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'`, with the one
-   inline script and style allowed only by SHA-256 hash) means the browser blocks any attempt. The
-   Ellul Solutions theme also allows `font-src data:` for its embedded font; nothing else may use a
+   inline script and style allowed only by SHA-256 hash) means the browser blocks any attempt. Each
+   theme also allows `font-src data:` for its embedded, hash-pinned font; nothing else may use a
    `data:` URL. The tests confirm this statically, against the policy of both release files, and by
    running each released script with all network functions trapped.
 7. **Supply chain.** No third-party packages in any release file. The only third-party code is

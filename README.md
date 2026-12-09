@@ -17,7 +17,7 @@ There are two release files. They are the same page with the same code; only the
 
 | File | Look | SHA-256 |
 |---|---|---|
-| `dealcleared-match.html` | DealCleared (neutral, the default) | `01610839a4fda6090fc1162344fd9919358b5ca3e3dd73a90b5fd6926675d998` |
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `55cb5299ec150d35dc26e289b1c2cbf4cd8d1fc0b5fbf3adb1eee28d0ad2b62f` |
 | `dealcleared-match-ellul.html` | Ellul Solutions | `c55c4c3223adbd2b621955fe2550a2a03bc28ecd62478fa5ba491c661aa5c483` |
 
 Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
@@ -187,8 +187,9 @@ The two release files differ only in their *theme layer*: colour tokens, radius,
 the logo shown at the top. The page's markup, script and behaviour are identical, and a test checks
 this byte for byte.
 
-- `dealcleared-match.html`: the neutral DealCleared look, with light and dark colour schemes and the
-  system font. It contains no third-party branding.
+- `dealcleared-match.html`: the neutral DealCleared look, with light and dark colour schemes ("Ink and
+  Signal") and the Geist font (Vercel, SIL Open Font License 1.1), vendored from the official npm
+  package and embedded in the file, never loaded from a server. It contains no third-party branding.
 - `dealcleared-match-ellul.html`: the Ellul Solutions look, light scheme only, using the Source Sans 3
   font (Adobe, SIL Open Font License 1.1), which is vendored from the official release and embedded
   in the file, never loaded from a server.
@@ -211,7 +212,9 @@ You do not need to take our word for any of this.
    - `scripts/build.js`: puts it all into the release files.
 2. **Check the third-party files.** `vendor/wasm-themis-0.15.0/` holds wasm-themis **0.15.0**,
    copied unchanged from the official npm package, and `vendor/source-sans-3.052R/` holds the
-   Source Sans 3 font and its licence, copied unchanged from Adobe's official release.
+   Source Sans 3 font and its licence, copied unchanged from Adobe's official release, and
+   `vendor/geist-1.9.2/` holds the Geist font and its licence, copied unchanged from the npm
+   package `geist` 1.9.2.
    [`vendor/README.md`](vendor/README.md) gives the download addresses, checksums and the commands
    to compare every file yourself. The WebAssembly file's SHA-256 is
    `74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988`. The page checks this itself
@@ -324,4 +327,5 @@ npm run check:hosted  # fetches https://dealcleared.com/match: same SHA-256 as S
 
 Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Themis is © Cossack Labs
 Limited, also Apache-2.0. Source Sans 3 is © Adobe, under the SIL Open Font License 1.1
-(`vendor/source-sans-3.052R/OFL.txt`).
+(`vendor/source-sans-3.052R/OFL.txt`). Geist is © Vercel, under the SIL Open Font License 1.1
+(`vendor/geist-1.9.2/OFL.txt`).

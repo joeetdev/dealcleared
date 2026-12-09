@@ -22,6 +22,13 @@ Source Sans 3 font:
   file and its licence are in vendor/source-sans-3.052R/ (OFL.txt).
   The neutral release file (dealcleared-match.html) does not include it.
 
+The neutral theme (dealcleared-match.html only) embeds the Geist font:
+
+  Geist, npm package geist version 1.9.2, from https://github.com/vercel/geist-font.
+  Copyright (c) 2023 Vercel, in collaboration with basement.studio.
+  Licensed under the SIL Open Font License, Version 1.1. The unmodified font
+  file and its licence are in vendor/geist-1.9.2/ (OFL.txt).
+
 Themis Secure Comparator performs the comparison in DealCleared Match. It is a
 zero-knowledge protocol based on the Socialist Millionaire Protocol, using
 Ed25519. DealCleared Match does not implement any cryptography of its own.

@@ -1,8 +1,10 @@
 // @ts-check
 'use strict';
 /**
- * Default theme: the neutral DealCleared Match look. Build-time data only (scripts/build.js turns
- * it into CSS custom properties and fills the logo slot); none of this file is shipped as code.
+ * Default theme: the neutral DealCleared Match look, "Ink and Signal" (9 Dec 2026): ink and paper, graphite cards, a
+ * signal-lime accent with dark text on it, deep teal for accent text on light grounds. Geist (Vercel, SIL OFL 1.1),
+ * vendored byte for byte from the npm package geist 1.9.2 and hash-pinned like Source Sans 3. Build-time data only
+ * (scripts/build.js turns it into CSS custom properties and fills the logo slot); none of this file is shipped as code.
  */
 
 /** @type {import('./index.js').Theme} */
@@ -12,21 +14,21 @@ module.exports = {
   label: 'DealCleared (neutral)',
   schemes: {
     light: {
-      bg: '#f4f6f8',
+      bg: '#f5f4ef', // paper
       panel: '#ffffff',
-      ink: '#132029',
-      text: '#25323c',
-      muted: '#52606b',
-      line: '#d8dfe5',
+      ink: '#0b0d10', // ink
+      text: '#1c2128', // graphite
+      muted: '#5b6470',
+      line: '#dedbd2',
       'field-bg': '#ffffff',
-      'field-line': '#7b8a96',
-      accent: '#1a5d63',
-      'accent-hover': '#134a4f',
-      'accent-text': '#ffffff',
-      'accent-ink': '#1a5d63',
-      focus: '#1a5d63',
-      tint: '#e7f1f1',
-      'code-bg': '#edf1f4',
+      'field-line': '#7a828c',
+      accent: '#c6f135', // signal lime
+      'accent-hover': '#b5e01f',
+      'accent-text': '#0b0d10', // always dark text on lime
+      'accent-ink': '#0f4c47', // deep teal: accent text on light grounds
+      focus: '#0f4c47',
+      tint: '#eef3de',
+      'code-bg': '#eceae3',
       ok: '#1a6a3b',
       'ok-bg': '#e3f2e8',
       bad: '#9a2b16',
@@ -34,21 +36,21 @@ module.exports = {
       error: '#a3261b',
     },
     dark: {
-      bg: '#0e1318',
-      panel: '#161d24',
-      ink: '#eef3f6',
-      text: '#d9e2e8',
-      muted: '#9eacb7',
-      line: '#2a3540',
-      'field-bg': '#0e1318',
-      'field-line': '#71828f',
-      accent: '#79c7ca',
-      'accent-hover': '#9bd7d9',
-      'accent-text': '#0b1f21',
-      'accent-ink': '#86d0d3',
-      focus: '#86d0d3',
-      tint: '#1b2a30',
-      'code-bg': '#1f2831',
+      bg: '#0b0d10', // ink
+      panel: '#1c2128', // graphite
+      ink: '#f5f4ef', // paper
+      text: '#dde1e5',
+      muted: '#8a94a0',
+      line: '#2a313a',
+      'field-bg': '#0b0d10',
+      'field-line': '#6f7984',
+      accent: '#c6f135',
+      'accent-hover': '#d6f76a',
+      'accent-text': '#0b0d10',
+      'accent-ink': '#c6f135',
+      focus: '#c6f135',
+      tint: '#1d2617',
+      'code-bg': '#151a20',
       ok: '#8fd6a7',
       'ok-bg': '#15301f',
       bad: '#f2a58e',
@@ -56,11 +58,22 @@ module.exports = {
       error: '#ff9b8f',
     },
   },
-  radius: '8px',
-  shadow: '0 1px 2px rgba(16,24,32,.05)',
-  font: 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-  fonts: [],
+  radius: '12px',
+  shadow: '0 1px 2px rgba(11,13,16,.06),0 8px 24px rgba(11,13,16,.06)',
+  font: 'Geist, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif',
+  fonts: [
+    {
+      family: 'Geist',
+      file: 'vendor/geist-1.9.2/Geist-Variable.woff2',
+      weight: '100 900',
+      style: 'normal',
+    },
+  ],
+  // The mark: two strokes, one from each side, meeting to form a check (two parties whose answers match), lime on ink,
+  // on a 24px grid with round caps. The wordmark: "dealcleared", lower case, semibold.
   brand:
-    '<span class="brand"><svg viewBox="0 0 26 26" aria-hidden="true"><rect class="brand-mark-bg" x="1" y="1" width="24" height="24" rx="7"/>' +
-    '<path class="brand-mark-tick" d="M7.5 13.6l3.7 3.7 7.3-8"/></svg><span>Deal<b>Cleared</b></span></span>',
+    '<span class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#0b0d10"/>' +
+    '<path d="M5.5 12.5L10 17" fill="none" stroke="#c6f135" stroke-width="2.4" stroke-linecap="round"/>' +
+    '<path d="M18.5 7L10 17" fill="none" stroke="#c6f135" stroke-width="2.4" stroke-linecap="round"/></svg>' +
+    '<span>dealcleared</span></span>',
 };
