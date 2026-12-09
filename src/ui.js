@@ -1,31 +1,48 @@
 // @ts-check
 'use strict';
 /**
- * Browser user interface: one message at a time.
+ * Browser user interface: one message at a time, and the page works out which one.
  *
- *   Start a check:          type the buyer, confirm, send the invite (1), paste their reply (2),
- *                           send message 3, paste message 4, see the result.
- *   I have received a check: paste the invite (1), type the buyer, confirm, send the reply (2),
- *                           paste message 3, see the result, send message 4.
+ *   Start a check:        type the buyer, confirm, send the invite (1), bring in their reply (2),
+ *                         send message 3, bring in message 4, see the result.
+ *   I've received a check: bring in the invite (1), type the buyer, confirm, send the reply (2),
+ *                         bring in message 3, see the result, send message 4.
  *
  * The deal reference is generated here from random words (core.generateDealRef), never typed. The
  * sealed fingerprints travel inside messages 1 and 2. All state lives in memory in this page. Only
  * the run counter (deal references and times, never an entry) is written to localStorage.
- * Every way of sending hands text to an app the person chooses; the page itself sends nothing.
+ *
+ * Sending: every route (copy, the system share sheet, email, a link, a QR code, a file) hands the
+ * same text to an app the person chooses; the page itself sends nothing.
+ * Receiving: paste, a dropped or opened file, a share link, or a QR code read by the camera or from
+ * a photo. Every route ends in the same function (incoming), which treats the text as hostile:
+ * capped in size, parsed strictly by the core, shown only as text. The camera is a device API: its
+ * pictures are read on this device by the vendored jsQR and are never kept or sent.
  */
 
 const core = require('./core.js');
 const { loadThemis, THEMIS_VERSION } = require('./themis.js');
 const { encodeQr, qrPath } = require('./qr.js');
+/** The vendored QR reader (jsQR 1.4.0, hash-pinned): pixels in, text out. */
+const jsQR = /** @type {(data: Uint8ClampedArray, width: number, height: number, options?: {inversionAttempts?: string}) => ({data: string}|null)} */ (
+  /** @type {unknown} */ (require('../vendor/jsqr-1.4.0/jsQR.js'))
+);
 
 /**
  * @typedef {import('./core.js').Role} Role
  * @typedef {Awaited<ReturnType<typeof core.parseChatMessage>>} Parsed
  */
 
-/** The address a "Share as link" link opens. The message rides after "#", which is never sent. */
+/** The address a share link opens. The message rides after "#", which is never sent. */
 const LINK_BASE = 'https://dealcleared.com/match#m=';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+/** Size caps for anything brought in: a message file, and a photo of a QR code. */
+const MAX_TEXT_FILE_BYTES = 16 * 1024;
+const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+/** No picture is drawn larger than this on a side to be read. */
+const MAX_READ_PIXELS = 3200;
+/** The camera closes by itself after this long without a code. */
+const SCAN_TIMEOUT_MS = 120000;
 
 /**
  * A value the page flow guarantees is set by now.
@@ -36,16 +53,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 function must(v) {
   if (v == null) throw new Error('Something went wrong. Press Cancel and start again.');
   return v;
-}
-
-/** @param {string} s */
-function toB64Url(s) {
-  return core.toBase64Url(new TextEncoder().encode(s));
-}
-
-/** @param {string} s */
-function fromB64Url(s) {
-  return new TextDecoder('utf-8', { fatal: true }).decode(core.fromBase64Url(s));
 }
 
 /**
@@ -60,11 +67,14 @@ function start(doc, win) {
   const show = (el, on = true) => {
     el.hidden = !on;
   };
-  const VIEWS = ['view-home', 'view-entry', 'view-confirm', 'view-result', 'view-send', 'view-paste', 'view-done', 'link-confirm'];
+  const VIEWS = ['view-link', 'view-home', 'view-entry', 'view-confirm', 'view-result', 'view-send', 'view-paste', 'view-done'];
   /** Show exactly these views, in page order. @param {string[]} ids */
   const views = (ids) => {
+    if (!ids.includes('view-paste')) stopScan();
     for (const id of VIEWS) show($(id), ids.includes(id));
   };
+  /** @param {string} id */
+  const open = (id) => !$(id).hidden;
 
   const ledger = new core.RunLedger();
   /** @type {import('./themis.js').Themis|null} */
@@ -87,12 +97,14 @@ function start(doc, win) {
       commitment: /** @type {import('./core.js').Commitment|null} */ (null),
       /** @type {string|null} */
       theirCommitment: /** @type {string|null} */ (null),
-      /** @type {Parsed|null} the invite a receiver pasted, waiting for the entry */
+      /** @type {Parsed|null} the invite a receiver brought in, waiting for the entry */
       invite: /** @type {Parsed|null} */ (null),
       /** @type {import('./core.js').Session|null} */
       session: /** @type {import('./core.js').Session|null} */ (null),
-      /** the step of the next message this side expects to paste */
+      /** the step of the next message this side expects to receive */
       expect: 0,
+      /** the step shown to the person, 0 for none */
+      step: 0,
       /** @type {import('./core.js').Result|null} */
       result: /** @type {import('./core.js').Result|null} */ (null),
       /** @type {string|null} */
@@ -112,19 +124,23 @@ function start(doc, win) {
   function toast(text) {
     const t = $('toast');
     t.textContent = text;
+    // Never over the QR code: someone may be scanning it.
+    t.classList.toggle('top', open('view-send') && !$('out-qr-box').hidden);
     show(t);
     t.classList.remove('in');
     void t.offsetWidth;
     t.classList.add('in');
     win.clearTimeout(toastTimer);
-    toastTimer = win.setTimeout(() => show(t, false), 2200);
+    toastTimer = win.setTimeout(() => show(t, false), 3200);
   }
 
   /** @param {number} step 0 hides the bar @param {string} [text] */
   function progress(step, text) {
+    state.step = step;
     show($('progress'), step > 0);
     $('progress-fill').style.width = `${(step / 4) * 100}%`;
     $('progress-text').textContent = step > 0 ? `Step ${step} of 4${text ? ': ' + text : ''}` : '';
+    $('d-step').textContent = step > 0 ? `${step} of 4` : 'none yet';
   }
 
   /** @param {string} filename @param {string} text */
@@ -159,10 +175,13 @@ function start(doc, win) {
     } catch (e) {
       /* fall back below */
     }
-    const ta = $('out-msg');
-    const old = ta.value;
+    // The older way: select the text in a box and ask the browser to copy the selection.
+    const ta = doc.createElement('textarea');
     ta.value = text;
-    ta.focus();
+    ta.readOnly = true;
+    ta.className = 'sr-only';
+    ta.setAttribute('aria-hidden', 'true');
+    doc.body.appendChild(ta);
     ta.select();
     let ok;
     try {
@@ -170,7 +189,7 @@ function start(doc, win) {
     } catch (e) {
       ok = false;
     }
-    ta.value = old;
+    ta.remove();
     return ok;
   }
 
@@ -183,6 +202,7 @@ function start(doc, win) {
 
   function refreshDetails() {
     $('d-ref').textContent = state.dealRef ? shown() : 'none yet';
+    $('d-runs').textContent = state.dealRef ? `${ledger.status(state.dealRef).runs} of ${core.MAX_RUNS_PER_DEAL}` : 'none yet';
     $('my-commit').textContent = state.commitment ? state.commitment.line : 'none yet';
     $('their-commit').textContent = state.theirCommitment || 'none yet';
     $('opening-download').disabled = !state.commitment;
@@ -195,6 +215,7 @@ function start(doc, win) {
   function goHome() {
     if (state.session) state.session._destroy();
     state = fresh();
+    pendingLink = null;
     wipeInputs();
     views(['view-home']);
     progress(0);
@@ -204,18 +225,20 @@ function start(doc, win) {
   }
 
   function wipeInputs() {
-    for (const id of ['domain', 'out-msg', 'in-msg', 'in-file', 'in-scan']) $(id).value = '';
+    for (const id of ['domain', 'out-msg', 'in-msg', 'in-file', 'in-photo']) $(id).value = '';
     $('fields-selects').textContent = '';
-    for (const id of ['readback-value', 'readback-note', 'result-value', 'result-explain', 'check-code', 'entry-error', 'done-text']) $(id).textContent = '';
-    for (const id of ['entry-error', 'readback-note', 'in-error-box', 'codes-ok', 'codes-warn', 'out-qr-box', 'entry-note']) show($(id), false);
+    for (const id of ['readback-value', 'readback-note', 'result-value', 'result-explain', 'check-code', 'entry-error', 'done-text', 'home-error']) $(id).textContent = '';
+    for (const id of ['entry-error', 'readback-note', 'in-error-box', 'codes-ok', 'codes-warn', 'out-qr-box', 'entry-note', 'home-error']) show($(id), false);
     $('out-qr-svg').textContent = '';
     $('out-qr').setAttribute('aria-expanded', 'false');
+    $('out-raw').open = false;
   }
 
   /** Start a check with a fresh random reference. @param {{retry?: boolean}} [o] */
   async function startCheck(o = {}) {
     if (!o.retry) {
       const keepMode = $('use-list').checked;
+      if (state.session) state.session._destroy();
       state = fresh();
       state.mode = keepMode ? 'fields' : 'domain';
       for (let i = 0; i < 5; i++) {
@@ -234,6 +257,7 @@ function start(doc, win) {
   }
 
   function receiveCheck() {
+    if (state.session) state.session._destroy();
     state = fresh();
     state.role = 'responder';
     state.expect = 1;
@@ -255,9 +279,9 @@ function start(doc, win) {
     show($('entry-fields'), state.mode === 'fields');
     $('h-entry').textContent = state.mode === 'domain' ? 'Which buyer?' : 'Your choices';
     views(['view-entry']);
-    progress(1, 'enter the buyer');
+    progress(state.role === 'responder' ? 2 : 1, state.mode === 'domain' ? 'enter the buyer' : 'make your choices');
     refreshDetails();
-    (state.mode === 'domain' ? $('domain') : $('view-entry')).focus();
+    (state.mode === 'domain' ? $('domain') : $('h-entry')).focus();
   }
 
   function renderFields() {
@@ -324,19 +348,28 @@ function start(doc, win) {
   });
 
   $('domain').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
-    if (e.key === 'Enter') $('entry-check').click();
+    if (e.key !== 'Enter') return;
+    // Without this the same key press would also press the button that takes the focus next,
+    // and the read-back would be confirmed unseen.
+    e.preventDefault();
+    $('entry-check').click();
   });
   $('entry-change').addEventListener('click', () => {
     state.canonical = null;
     views(['view-entry']);
-    $('domain').focus();
+    (state.mode === 'domain' ? $('domain') : $('h-entry')).focus();
   });
 
+  let confirming = false;
   $('entry-confirm').addEventListener('click', async () => {
+    if (confirming) return;
+    confirming = true;
     try {
       await afterEntry();
     } catch (e) {
       stopWith(e);
+    } finally {
+      confirming = false;
     }
   });
 
@@ -376,9 +409,9 @@ function start(doc, win) {
   /* ------------------------------------------------------- sending */
 
   const SEND_COPY = {
-    1: ['Send the invite', 'Send this to the other person. Paste their reply below.', 'Copy invite'],
-    2: ['Send your reply', 'Send this back to them. Then paste their next message below.', 'Copy reply'],
-    3: ['Send this back', 'Send this to them. Then paste their last message below.', 'Copy message'],
+    1: ['Send the invite', 'Send this to the other person, any way you like. When they answer, bring their reply in below.', 'Copy invite'],
+    2: ['Send your reply', 'Send this back to them. When they answer, bring their message in below.', 'Copy reply'],
+    3: ['Send this back', 'Send this to them. When they answer, bring their last message in below.', 'Copy message'],
     4: ['Send this last message', 'Send this to them so they see the result too.', 'Copy message'],
   };
 
@@ -391,12 +424,12 @@ function start(doc, win) {
     $('send-instruction').textContent = instruction;
     $('out-msg').value = text;
     $('out-copy').textContent = copy;
+    // The system share sheet, only where the browser has one.
     show($('out-share'), typeof win.navigator.share === 'function');
-    // A link opens a new page, so it suits the invite only: later steps belong to the page already open.
-    show($('out-link'), step === 1);
     show($('out-qr-box'), false);
     $('out-qr-svg').textContent = '';
     $('out-qr').setAttribute('aria-expanded', 'false');
+    $('out-raw').open = false;
     if (step === 4) {
       views(['view-result', 'view-send', 'view-done']);
       progress(4, 'send the last message');
@@ -404,13 +437,13 @@ function start(doc, win) {
       askPaste();
       views(['view-send', 'view-paste']);
       progress(step, step === 1 ? 'send the invite' : step === 2 ? 'send your reply' : 'send this back');
+      win.requestAnimationFrame(() => $('out-copy').focus());
     }
-    win.requestAnimationFrame(() => $('out-copy').focus());
   }
 
   const mailBody = () =>
     'Here is my DealCleared check message. Open dealcleared.com/match' +
-    (state.outStep === 1 ? ', choose "I have received a check"' : ' in the check you have open') +
+    (state.outStep === 1 ? ', choose "I\'ve received a check"' : ' in the check you have open') +
     ' and paste everything below.\n\n' +
     state.outgoing +
     '\n';
@@ -420,15 +453,20 @@ function start(doc, win) {
     'mailto:?subject=' + encodeURIComponent('DealCleared check: your turn') + '&body=' + encodeURIComponent(mailBody());
 
   /** The share link for the current message: the message rides in the fragment only. */
-  const shareLink = () => LINK_BASE + toB64Url(state.outgoing);
+  const shareLink = () => LINK_BASE + core.messageToFragment(state.outgoing);
 
   $('out-copy').addEventListener('click', async () => {
     const ok = await copyText(state.outgoing);
     const b = $('out-copy');
-    const old = b.textContent;
+    const old = SEND_COPY[/** @type {1|2|3|4} */ (state.outStep)][2];
     b.textContent = ok ? 'Copied' : 'Select it and copy';
     b.classList.toggle('done', ok);
-    toast(ok ? 'Copied. Paste it into your chat or email.' : 'Select the message above and copy it.');
+    if (!ok) {
+      $('out-raw').open = true;
+      $('out-msg').focus();
+      $('out-msg').select();
+    }
+    toast(ok ? 'Copied. Paste it into your chat or email.' : 'Select the message and copy it.');
     win.setTimeout(() => {
       b.textContent = old;
       b.classList.remove('done');
@@ -444,13 +482,12 @@ function start(doc, win) {
   });
 
   $('out-email').addEventListener('click', () => {
-    $('out-email').dataset.mailto = mailto();
     openUrl(mailto());
   });
 
   $('out-link').addEventListener('click', async () => {
     const ok = await copyText(shareLink());
-    toast(ok ? 'Link copied. It opens this check on their side.' : 'Could not copy the link. Use Copy instead.');
+    toast(ok ? 'Link copied. Send it to them: it opens this message on their side.' : 'Could not copy the link. Use Copy instead.');
   });
 
   $('out-qr').addEventListener('click', () => {
@@ -462,7 +499,8 @@ function start(doc, win) {
     }
     const svg = $('out-qr-svg');
     svg.textContent = '';
-    const p = qrPath(encodeQr(state.outgoing, { ecl: 'L' }));
+    // The code holds the share link, so a phone camera opens it and the page's own scanner reads it.
+    const p = qrPath(encodeQr(shareLink(), { ecl: 'L' }));
     svg.setAttribute('viewBox', p.viewBox);
     const bg = doc.createElementNS(SVG_NS, 'rect');
     bg.setAttribute('width', '100%');
@@ -474,21 +512,22 @@ function start(doc, win) {
     svg.appendChild(bg);
     svg.appendChild(path);
     show(box);
+    show($('toast'), false);
     $('out-qr').setAttribute('aria-expanded', 'true');
   });
 
   $('out-file').addEventListener('click', () => {
     download(`dealcleared-${fileSafe(state.dealRef)}-step${state.outStep}.txt`, state.outgoing + '\n');
-    toast('File saved. Send it to them. They can drop it onto their page.');
+    toast('File saved. Send it to them. They can open it or drop it on their page.');
   });
 
   /* ------------------------------------------------------- receiving */
 
   const PASTE_COPY = {
-    1: ['Paste the invite', 'Paste the whole message they sent you.'],
-    2: ['Paste their reply', 'When they reply, paste their whole message here.'],
-    3: ['Paste their next message', 'When it arrives, paste their whole message here.'],
-    4: ['Paste their last message', 'Paste it to see the result.'],
+    1: ['Bring in the invite', 'Paste the message or link they sent you, scan their QR code, or open their file.'],
+    2: ['Then: their reply', 'When they reply, paste it here, scan it, or open their file. The page works out which step it is.'],
+    3: ['Then: their next message', 'When it arrives, paste it here, scan it, or open their file.'],
+    4: ['Then: their last message', 'Paste it here, scan it, or open their file to see the result.'],
   };
 
   function askPaste() {
@@ -499,7 +538,7 @@ function start(doc, win) {
     show($('in-error-box'), false);
     if (state.expect === 1) {
       views(['view-paste']);
-      progress(1, 'paste the invite');
+      progress(1, 'bring in the invite');
       $('in-msg').focus();
     }
   }
@@ -513,7 +552,8 @@ function start(doc, win) {
     $('in-error-action').textContent = action;
     $('in-error-action').onclick = fn;
     show($('in-error-box'));
-    if ($('view-paste').hidden) views(['view-paste']);
+    if (!open('view-paste')) views(['view-paste']);
+    $('in-error-action').focus();
   }
 
   const clearPaste = () => {
@@ -522,71 +562,112 @@ function start(doc, win) {
     $('in-msg').focus();
   };
 
+  /**
+   * Say that something brought in cannot be used, wherever the person is: in the paste card's error
+   * box when it is open, on the first screen otherwise, or as a short notice.
+   * @param {string} text
+   */
+  function problem(text) {
+    if (open('view-paste')) return pasteError(text, 'Clear and try again', clearPaste);
+    if (open('view-home')) {
+      $('home-error').textContent = text;
+      return show($('home-error'));
+    }
+    toast(text);
+  }
+
   let busy = false;
   /** Read what is in the paste box and move the check on. */
-  async function submitPaste() {
-    if (busy) return;
+  function submitPaste() {
     const text = $('in-msg').value;
     if (!text.trim()) {
       $('in-msg').focus();
       return toast('Paste their message into the box first.');
     }
+    return incoming(text);
+  }
+
+  /**
+   * The one way in. Whatever was pasted, dropped, opened, scanned or linked arrives here as text
+   * and is treated as hostile: the core caps and parses it, and only a well-formed message of the
+   * step this check is waiting for moves anything on.
+   * @param {unknown} raw
+   */
+  async function incoming(raw) {
+    if (busy) return;
+    if (!themis) return toast('Still getting ready. Try again in a moment.');
     busy = true;
     try {
-      await handleMessage(text);
+      /** @type {Parsed} */
+      let m;
+      try {
+        m = await core.parseIncoming(raw);
+      } catch (e) {
+        return problem(e instanceof core.MatchError ? e.message : 'That could not be read as a check message.');
+      }
+      show($('home-error'), false);
+      if (open('view-paste')) return await handleMessage(m);
+      if (open('view-entry') || open('view-confirm')) return toast('Finish this step first. Then bring in their message.');
+      // No check is waiting for a message: the first screen, a link card, or a finished check.
+      if (m.step !== 1) {
+        return problem('That message continues a check that is not open on this page. Go to the page where you started it and paste it there.');
+      }
+      if (state.result && !open('view-home')) return offerLink(m);
+      receiveCheck();
+      receivedInvite(m);
     } finally {
       busy = false;
     }
   }
 
-  /** @param {string} text */
-  async function handleMessage(text) {
-    /** @type {Parsed} */
-    let m;
-    try {
-      m = await core.parseChatMessage(text);
-    } catch (e) {
-      return pasteError(e.message, 'Clear and paste again', clearPaste);
-    }
+  /** @param {Parsed} m a well-formed message, while the paste card is open */
+  async function handleMessage(m) {
     show($('in-error-box'), false);
     if (state.role === 'responder' && state.expect === 1) return receivedInvite(m);
     const s = state.session;
     if (!s) return pasteError('There is no check open on this page. Press Cancel and start again.', 'Back to start', goHome);
-    // A new invite in the middle of a check.
+    // A new invite in the middle of a check: never acted on without a press.
     if (m.step === 1 && m.runId !== s.runId) {
       if (state.role === 'initiator' && state.expect === 2) {
         return pasteError('You both started a check. Only one of you should.', 'Use their check instead', () => switchToTheirs(m));
       }
-      return pasteError('This is a new check from them.', 'Open the new check', () => {
+      return pasteError('This is a new check from them. Opening it ends the check on this page.', 'Open the new check', () => {
         receiveCheck();
         receivedInvite(m);
       });
     }
     if (m.dealRef !== state.dealRef) {
-      return pasteError(`This message is for another check (${core.displayDealRef(m.dealRef)}). Paste the message for ${shown()}.`, 'Clear and paste again', clearPaste);
+      return pasteError(`This message is for another check (${core.displayDealRef(m.dealRef)}). Bring in the message for ${shown()}.`, 'Clear and try again', clearPaste);
     }
     if (core.STEP_SENDER[m.step] === state.role) {
-      return pasteError('That is your own message. Send it to them, then paste what they send back.', 'Clear and paste again', clearPaste);
+      return pasteError('That is your own message. Send it to them, then bring in what they send back.', 'Clear and try again', clearPaste);
     }
-    if (m.step < state.expect) return pasteError('You have already used that message. Paste their newest one.', 'Clear and paste again', clearPaste);
-    if (m.step > state.expect) return pasteError('That message is from a later step. Paste the one they sent before it.', 'Clear and paste again', clearPaste);
+    if (m.runId !== s.runId) {
+      return pasteError('That message is from an earlier try of this check. Bring in their newest message.', 'Clear and try again', clearPaste);
+    }
+    if (m.step < state.expect) return pasteError('You have already used that message. Bring in their newest one.', 'Clear and try again', clearPaste);
+    if (m.step > state.expect) return pasteError('That message is from a later step. Bring in the one they sent before it.', 'Clear and try again', clearPaste);
     if (m.step === 2) {
       const theirs = must(m.commitment);
-      if (theirs.commitment === must(state.commitment).commitment) return pasteError('That is your own message. Paste what they sent.', 'Clear and paste again', clearPaste);
+      if (theirs.commitment === must(state.commitment).commitment) return pasteError('That is your own message. Bring in what they sent.', 'Clear and try again', clearPaste);
       state.theirCommitment = core.formatCommitment(theirs.dealRef, theirs.commitment);
     }
     let r;
     try {
       r = await s.receive(m.block, hooks);
     } catch (e) {
-      if (s.state !== 'failed' && e instanceof core.MatchError) return pasteError(e.message, 'Clear and paste again', clearPaste);
+      if (s.state !== 'failed' && e instanceof core.MatchError) {
+        return pasteError('That message does not fit this check. Bring in their newest message.', 'Clear and try again', clearPaste);
+      }
       return stopWith(e);
     }
+    $('in-msg').value = '';
     refreshDetails();
     if (r.result) await showResult(r.result);
     if (r.outgoing) {
       state.expect = m.step + 2;
       sendMessage(core.formatChatMessage({ block: r.outgoing }), m.step + 1);
+      toast(`Step ${m.step} of 4 received.`);
     } else if (state.role === 'initiator') {
       views(['view-result', 'view-done']);
       progress(4, 'done');
@@ -596,7 +677,7 @@ function start(doc, win) {
   /** @param {Parsed} m */
   function receivedInvite(m) {
     if (m.step !== 1) {
-      return pasteError('This is not an invite. Paste the first message they sent, or start a check yourself.', 'Clear and paste again', clearPaste);
+      return pasteError('This is not an invite. Bring in the first message they sent, or start a check yourself.', 'Clear and try again', clearPaste);
     }
     const st = ledger.status(m.dealRef);
     if (st.refused) return pasteError('This check has already been tried twice. Ask them to start a new check.', 'Back to start', goHome);
@@ -641,66 +722,212 @@ function start(doc, win) {
       submitPaste();
     }
   });
-  // Auto-advance when a whole message has been pasted.
+  // Move on by itself when a whole message, or a whole link, has been pasted.
   $('in-msg').addEventListener('input', () => {
-    if (/chk=[0-9a-f]{8}\s*$/.test($('in-msg').value)) submitPaste();
+    if (/(chk=[0-9a-f]{8}|#m=[A-Za-z0-9_-]{40,})\s*$/.test($('in-msg').value)) submitPaste();
+  });
+
+  /** Looks like one of our messages or links (only used to decide whether a paste is for us). */
+  const looksLikeOurs = (/** @type {string} */ t) => /DEALCLEARED\|v|#m=[A-Za-z0-9_-]{40}/.test(t);
+
+  // A paste anywhere on the page: a check message is taken as one, wherever the cursor was.
+  doc.addEventListener('paste', (/** @type {ClipboardEvent} */ e) => {
+    const target = /** @type {HTMLElement|null} */ (e.target);
+    const text = e.clipboardData ? e.clipboardData.getData('text') : '';
+    if (!text) return;
+    const field = target && target.closest ? target.closest('input, textarea, select') : null;
+    if (field && (field.id === 'in-msg' || field.closest('#details'))) return; // the box's own handling
+    if (field && !looksLikeOurs(text)) return; // an ordinary paste into an ordinary box
+    e.preventDefault();
+    incoming(text);
   });
 
   $('in-clipboard').addEventListener('click', async () => {
     try {
       const text = await win.navigator.clipboard.readText();
       if (!text) return toast('The clipboard is empty. Copy their message first.');
-      $('in-msg').value = text;
-      submitPaste();
+      await incoming(text);
     } catch (e) {
+      $('in-msg').focus();
       toast('The browser did not allow reading the clipboard. Paste into the box instead.');
     }
   });
 
-  /** @param {File} f */
+  /* ---- files and photos */
+
+  /** @type {HTMLCanvasElement|null} */
+  let canvas = null;
+  /**
+   * Draw a picture at a given scale and look for a QR code in it, on this device.
+   * @param {CanvasImageSource} source @param {number} sw @param {number} sh
+   * @param {number} k the scale to draw it at @param {boolean} thorough also try light-on-dark codes
+   * @returns {string|null}
+   */
+  function readQr(source, sw, sh, k, thorough) {
+    const w = Math.round(sw * k);
+    const h = Math.round(sh * k);
+    if (!(w >= 21 && h >= 21 && w <= MAX_READ_PIXELS && h <= MAX_READ_PIXELS)) return null;
+    canvas = canvas || doc.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(source, 0, 0, w, h);
+    const px = ctx.getImageData(0, 0, w, h);
+    ctx.clearRect(0, 0, w, h); // keep nothing of the picture
+    const found = jsQR(px.data, w, h, { inversionAttempts: thorough ? 'attemptBoth' : 'dontInvert' });
+    return found && typeof found.data === 'string' && found.data ? found.data : null;
+  }
+
+  /** @param {File} f a photo or screenshot of a QR code */
+  async function readPhoto(f) {
+    if (f.size > MAX_IMAGE_BYTES) return problem('That picture is too large. Take a closer photo of the QR code and try again.');
+    let text = null;
+    try {
+      const bmp = await win.createImageBitmap(f);
+      try {
+        // A code that is not found at one size is often found at another, so several are tried.
+        const fit = Math.min(1, 1600 / Math.max(bmp.width, bmp.height, 1));
+        for (const k of [1, 1.5, 0.75, 2, 0.5]) {
+          text = readQr(bmp, bmp.width, bmp.height, fit * k, true);
+          if (text) break;
+        }
+      } finally {
+        if (bmp.close) bmp.close();
+      }
+    } catch (e) {
+      return problem('That file is not a picture this browser can read. Use a photo or screenshot of the QR code.');
+    }
+    if (!text) return problem('No QR code was found in that picture. Take it closer and straight on, then try again.');
+    await incoming(text);
+  }
+
+  /** @param {File} f a message file, or a picture of a QR code */
   function readFile(f) {
-    if (f.size > 16 * 1024) return pasteError('That file is too large to be a check message.', 'OK', clearPaste);
+    if (/^image\//.test(f.type)) return readPhoto(f);
+    if (f.size > MAX_TEXT_FILE_BYTES) return problem('That file is too large to be a check message.');
     const reader = new win.FileReader();
     reader.onload = () => {
-      $('in-msg').value = String(reader.result);
-      submitPaste();
+      incoming(typeof reader.result === 'string' ? reader.result : '');
     };
+    reader.onerror = () => problem('That file could not be read.');
     reader.readAsText(f);
   }
-  $('in-file').addEventListener('change', () => {
-    const f = $('in-file').files[0];
-    if (f) readFile(f);
-    $('in-file').value = '';
-  });
+  for (const id of ['in-file', 'in-photo']) {
+    $(id).addEventListener('change', () => {
+      const f = $(id).files[0];
+      $(id).value = '';
+      if (f) (id === 'in-photo' ? readPhoto : readFile)(f);
+    });
+  }
+  // A file dropped anywhere on the page is read here. (Unhandled, the browser would open it in place
+  // of this page and the check would be lost.)
   const drop = $('drop');
-  drop.addEventListener('dragover', (/** @type {DragEvent} */ e) => {
+  doc.addEventListener('dragover', (/** @type {DragEvent} */ e) => {
     e.preventDefault();
     drop.classList.add('over');
   });
-  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (/** @type {DragEvent} */ e) => {
+  doc.addEventListener('dragleave', () => drop.classList.remove('over'));
+  doc.addEventListener('drop', (/** @type {DragEvent} */ e) => {
     e.preventDefault();
     drop.classList.remove('over');
-    const f = e.dataTransfer && e.dataTransfer.files[0];
-    if (f) readFile(f);
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    if (dt.files && dt.files.length > 1) return problem('Drop one file at a time.');
+    const f = dt.files && dt.files[0];
+    if (f) return void readFile(f);
+    const text = dt.getData('text');
+    if (text) incoming(text);
   });
 
-  // Scanning a QR code from a photo, only where the browser can do it on the device.
-  const Detector = /** @type {any} */ (win).BarcodeDetector;
-  show($('in-scan-label'), typeof Detector === 'function');
-  $('in-scan').addEventListener('change', async () => {
-    const f = $('in-scan').files[0];
-    $('in-scan').value = '';
-    if (!f) return;
-    try {
-      const codes = await new Detector({ formats: ['qr_code'] }).detect(await win.createImageBitmap(f));
-      if (!codes.length) return toast('No QR code found in that photo. Try again closer.');
-      $('in-msg').value = codes[0].rawValue;
-      submitPaste();
-    } catch (e) {
-      toast('Could not read a QR code here. Paste the message instead.');
+  /* ---- the camera */
+
+  /** @type {{stream: MediaStream, video: HTMLVideoElement, timer: number, stopAt: number}|null} */
+  let scan = null;
+
+  function stopScan() {
+    if (!scan) return;
+    win.clearInterval(scan.timer);
+    for (const t of scan.stream.getTracks()) t.stop();
+    scan.video.srcObject = null;
+    scan.video.remove();
+    scan = null;
+    show($('scan-box'), false);
+    $('in-scan').setAttribute('aria-expanded', 'false');
+    $('in-scan').textContent = 'Scan a QR code';
+  }
+
+  async function startScan() {
+    if (scan) return stopScan();
+    const media = win.navigator.mediaDevices;
+    if (!media || typeof media.getUserMedia !== 'function') {
+      return toast('This browser cannot open the camera here. Use "QR code from a photo" instead.');
     }
-  });
+    /** @type {MediaStream} */
+    let stream;
+    try {
+      stream = await media.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    } catch (e) {
+      return toast(
+        e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')
+          ? 'The camera was not allowed. Allow it, or use "QR code from a photo" instead.'
+          : 'No camera could be opened. Use "QR code from a photo" instead.'
+      );
+    }
+    if (!open('view-paste') || scan) {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
+    const video = doc.createElement('video');
+    video.muted = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('aria-label', 'Camera view');
+    video.srcObject = stream;
+    $('scan-view').textContent = '';
+    $('scan-view').appendChild(video);
+    $('scan-hint').textContent = 'Hold the QR code in front of the camera.';
+    show($('scan-box'));
+    $('in-scan').setAttribute('aria-expanded', 'true');
+    $('in-scan').textContent = 'Stop the camera';
+    scan = { stream, video, timer: 0, stopAt: Date.now() + SCAN_TIMEOUT_MS };
+    try {
+      await video.play();
+    } catch (e) {
+      /* the frames are still read below once they arrive */
+    }
+    if (!scan) return;
+    let reading = false;
+    let frames = 0;
+    scan.timer = win.setInterval(async () => {
+      if (!scan || reading || busy) return;
+      if (Date.now() > scan.stopAt) {
+        stopScan();
+        return toast('The camera was closed. Press "Scan a QR code" to try again.');
+      }
+      if (video.readyState < 2) return;
+      reading = true;
+      try {
+        const side = Math.max(video.videoWidth, video.videoHeight, 1);
+        // Alternate between two sizes: a code missed at one is often read at the other.
+        const text = readQr(video, video.videoWidth, video.videoHeight, Math.min(1, ((frames++ % 2 ? 700 : 1000) / side)), false);
+        if (!text) return;
+        try {
+          await core.parseIncoming(text);
+        } catch (e) {
+          // Some other QR code, or one read badly: say so and keep looking.
+          $('scan-hint').textContent = 'That is not a check QR code. Show the one from their page.';
+          return;
+        }
+        stopScan();
+        await incoming(text);
+      } finally {
+        reading = false;
+      }
+    }, 250);
+  }
+  $('in-scan').addEventListener('click', startScan);
+  $('scan-stop').addEventListener('click', stopScan);
+  win.addEventListener('pagehide', stopScan);
 
   /* ------------------------------------------------------- result */
 
@@ -787,6 +1014,7 @@ function start(doc, win) {
   }
   $('schema-apply').addEventListener('click', () => {
     try {
+      if ($('schema-json').value.length > 64 * 1024) throw new Error('That list is too large.');
       schema = core.parseSchema($('schema-json').value);
       $('schema-error').textContent = '';
       show($('schema-error'), false);
@@ -832,6 +1060,7 @@ function start(doc, win) {
 
   /* ---------------------------------------------------------- cancel */
 
+  /** A check that would be lost: an entry is sealed and the result has not been reached. */
   const inProgress = () => !!state.commitment && !state.result;
   win.addEventListener('beforeunload', (e) => {
     if (inProgress()) {
@@ -840,7 +1069,7 @@ function start(doc, win) {
     }
   });
   $('reset').addEventListener('click', () => {
-    if (state.session && !state.result && !win.confirm('Stop this check? The other person will have to start again too.')) return;
+    if (inProgress() && !win.confirm('Stop this check? The other person will have to start again too.')) return;
     for (const id of ['verify-commit', 'verify-opening', 'verify-file']) $(id).value = '';
     $('verify-result').textContent = '';
     goHome();
@@ -851,36 +1080,88 @@ function start(doc, win) {
 
   /* ------------------------------------------------- opened from a link */
 
-  /** @type {string|null} */
-  let linked = null;
-  {
+  /** @type {{m: Parsed|null, text: string}|null} what a link brought, waiting for the person's press */
+  let pendingLink = null;
+
+  /**
+   * Take a message out of the address bar: read "#m=…", then remove it from the address bar and
+   * from this history entry at once. Nothing is fetched: the part after "#" never leaves the browser.
+   * @returns {string|null} the fragment's message part, or null when the address carries none
+   */
+  function takeFragment() {
     const h = String(win.location.hash || '');
-    if (h.startsWith('#m=')) {
-      try {
-        linked = fromB64Url(h.slice(3));
-      } catch (e) {
-        linked = null;
-      }
-      // Take the message out of the address bar and history at once.
-      win.history.replaceState(null, '', win.location.pathname + win.location.search);
+    if (!h.startsWith('#m=')) return null;
+    win.history.replaceState(null, '', win.location.pathname + win.location.search);
+    return h.slice(0, core.FRAGMENT_MAX_CHARS + 4);
+  }
+
+  /**
+   * Show what a link (or a new invite arriving at a finished check) brought, and wait for a press.
+   * Nothing on the page is changed until then.
+   * @param {Parsed|null} m null when the link could not be read
+   * @param {string} [text] the message as text, for "Copy the message"
+   */
+  function offerLink(m, text = '') {
+    pendingLink = { m, text };
+    const invite = !!m && m.step === 1;
+    $('h-link').textContent = !m ? 'This link is not complete' : invite ? 'You have received a check' : 'This message belongs to a check you already have open';
+    $('link-text').textContent = !m
+      ? 'It could not be read as a check message. Ask them to send it again.'
+      : invite
+        ? `Someone sent you the invite for check ${core.displayDealRef(m.dealRef)}.` + (state.role ? ' Opening it closes the finished check on this page.' : '')
+        : `It is step ${m.step} of 4 of check ${core.displayDealRef(m.dealRef)}. Copy it here, go back to the tab or window where that check is open, and paste it there. If you closed that page, ask them to start a new check.`;
+    show($('link-use'), invite);
+    show($('link-copy'), !!m && !invite);
+    $('link-dismiss').textContent = invite ? 'Not now' : 'Close';
+    show($('view-link'));
+    $('h-link').focus();
+  }
+
+  /** The address bar brought a message: at page load, or later while the page is open. */
+  async function fromAddressBar() {
+    const frag = takeFragment();
+    if (frag === null) return;
+    if (!themis) return;
+    // A check is waiting for a message on this page: treat the link exactly like a paste.
+    if (open('view-paste') || open('view-entry') || open('view-confirm')) return incoming(frag);
+    await offerFragment(frag);
+  }
+
+  /** Read a "#m=…" fragment strictly and show the link card for it. @param {string} frag */
+  async function offerFragment(frag) {
+    try {
+      const text = await core.messageFromFragment(frag.slice(3));
+      offerLink(await core.parseChatMessage(text), text);
+    } catch (e) {
+      offerLink(null);
     }
   }
+
   $('link-use').addEventListener('click', () => {
-    const text = linked;
-    linked = null;
+    const p = pendingLink;
+    pendingLink = null;
+    show($('view-link'), false);
+    if (!p || !p.m || p.m.step !== 1) return;
     receiveCheck();
-    $('in-msg').value = text || '';
-    submitPaste();
+    receivedInvite(p.m);
+  });
+  $('link-copy').addEventListener('click', async () => {
+    const ok = !!pendingLink && (await copyText(pendingLink.text));
+    toast(ok ? 'Copied. Now paste it into the page where your check is open.' : 'Could not copy it. Go back to your check and use their link or message there.');
   });
   $('link-dismiss').addEventListener('click', () => {
-    linked = null;
-    goHome();
+    pendingLink = null;
+    show($('view-link'), false);
+    if (open('view-home')) $('go-start').focus();
   });
+  win.addEventListener('hashchange', fromAddressBar);
 
   /* ---------------------------------------------------------- boot */
 
+  // Read the address bar before anything else, so a message never stays in it.
+  const bootFragment = takeFragment();
   for (const b of [$('go-start'), $('go-receive'), $('link-use')]) b.disabled = true;
-  views(linked ? ['link-confirm'] : ['view-home']);
+  views(['view-home']);
   refreshDetails();
   showSchema();
   (async () => {
@@ -895,7 +1176,11 @@ function start(doc, win) {
       status.title = `Themis Secure Comparator (wasm-themis ${themis.version}) loaded, SHA-256 checked.`;
       status.className = 'status ok';
       for (const b of [$('go-start'), $('go-receive'), $('link-use')]) b.disabled = false;
-      if (!linked) $('go-start').focus();
+      if (bootFragment !== null) {
+        await offerFragment(bootFragment);
+      } else {
+        $('go-start').focus();
+      }
     } catch (e) {
       status.textContent = 'Cannot start: ' + (e.message || String(e));
       status.className = 'status bad';

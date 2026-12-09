@@ -2,7 +2,8 @@
 'use strict';
 /**
  * Default theme: the neutral DealCleared Match look, "Ink and Signal" (9 Dec 2026): ink and paper, graphite cards, a
- * signal-lime accent with dark text on it, deep teal for accent text on light grounds. Geist (Vercel, SIL OFL 1.1),
+ * signal-lime accent with dark text on it, deep teal for accent text on light grounds. Nothing pastel: the result
+ * is ink on lime (Same) or a full ink or paper block (Different). Geist (Vercel, SIL OFL 1.1),
  * vendored byte for byte from the npm package geist 1.9.2 and hash-pinned like Source Sans 3. Build-time data only
  * (scripts/build.js turns it into CSS custom properties and fills the logo slot); none of this file is shipped as code.
  */
@@ -27,12 +28,12 @@ module.exports = {
       'accent-text': '#0b0d10', // always dark text on lime
       'accent-ink': '#0f4c47', // deep teal: accent text on light grounds
       focus: '#0f4c47',
-      tint: '#eef3de',
+      tint: '#eceae3',
       'code-bg': '#eceae3',
-      ok: '#1a6a3b',
-      'ok-bg': '#e3f2e8',
-      bad: '#9a2b16',
-      'bad-bg': '#fbe8e2',
+      ok: '#0b0d10', // Same: ink on signal lime
+      'ok-bg': '#c6f135',
+      bad: '#f5f4ef', // Different: paper on ink
+      'bad-bg': '#0b0d10',
       error: '#a3261b',
     },
     dark: {
@@ -49,12 +50,12 @@ module.exports = {
       'accent-text': '#0b0d10',
       'accent-ink': '#c6f135',
       focus: '#c6f135',
-      tint: '#1d2617',
+      tint: '#2a313a',
       'code-bg': '#151a20',
-      ok: '#8fd6a7',
-      'ok-bg': '#15301f',
-      bad: '#f2a58e',
-      'bad-bg': '#3b1d14',
+      ok: '#0b0d10', // Same: ink on signal lime
+      'ok-bg': '#c6f135',
+      bad: '#0b0d10', // Different: ink on paper
+      'bad-bg': '#f5f4ef',
       error: '#ff9b8f',
     },
   },
