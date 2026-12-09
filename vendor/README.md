@@ -1,8 +1,8 @@
 # Vendored code
 
-This folder holds the only third-party files in DealCleared Match: the Themis cryptography library
-and two fonts: Geist for the neutral theme and Source Sans 3 for the Ellul Solutions theme. Each is copied byte for byte from
-its official release and is never edited.
+This folder holds the only third-party files in DealCleared Match: the Themis cryptography library,
+the jsQR QR code reader, and two fonts: Geist for the neutral theme and Source Sans 3 for the second
+theme. Each is copied byte for byte from its official release and is never edited.
 
 ## wasm-themis 0.15.0 (Themis by Cossack Labs, Apache-2.0)
 
@@ -60,6 +60,41 @@ file system or sockets are used. They are also blocked by the page's Content-Sec
 runs a full comparison from each release file with every network API replaced by a trap
 that records any call. The test expects zero calls.
 
+## jsQR 1.4.0 (Cosmo Wolfe and contributors, Apache-2.0)
+
+Reads a QR code out of a picture: pixels in, text out. The page uses it for "Scan a QR code" (frames
+from the camera) and "QR code from a photo". The page's own QR *drawing* code is ours (`src/qr.js`).
+
+| | |
+|---|---|
+| Package | `jsqr` |
+| Version | `1.4.0` (exact, pinned) |
+| Source tarball | https://registry.npmjs.org/jsqr/-/jsqr-1.4.0.tgz |
+| Tarball SHA-256 | `b5299b37917a1fe7a8cab9dd5cc6b8accf82663add80abe5bf7761a921cc6602` |
+| Tarball SHA-1 (npm `shasum`) | `8efb8d0a7cc6863cb6d95116b9069123ce9eb2d1` |
+| npm integrity | `sha512-dxLob7q65Xg2DvstYkRpkYtmKm2sPJ9oFhrhmudT1dZvNFFTlroai3AWSpLey/w5vMcLBXRgOJsbXpdN9HzU/A==` |
+| Upstream project | https://github.com/cozmo/jsQR |
+| File used | `package/dist/jsQR.js`, SHA-256 `bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859` |
+| Licence | Apache-2.0 (`jsqr-1.4.0/LICENSE`, copied from `package/LICENSE`) |
+
+SHA-256 of both files is in `jsqr-1.4.0.sha256`. The build refuses to run if either differs, and a
+test checks that each release file holds exactly this file. The same package, at the same version,
+is a development dependency (`package.json`), where the tests use it as an independent decoder of the
+QR codes our own code draws; a test checks that the two copies are byte-identical.
+
+It contains no network code, no `eval`, and touches nothing outside itself (no `document`,
+`navigator` or storage): `test/no-network.test.js` checks this. Its one web address is in a comment.
+
+### Check it yourself
+
+```sh
+npm pack jsqr@1.4.0                  # downloads jsqr-1.4.0.tgz
+sha256sum jsqr-1.4.0.tgz             # expect b5299b37…6602
+tar xzf jsqr-1.4.0.tgz
+cmp package/dist/jsQR.js vendor/jsqr-1.4.0/jsQR.js && echo "jsQR.js identical"
+cmp package/LICENSE vendor/jsqr-1.4.0/LICENSE && echo "LICENSE identical"
+```
+
 ## Geist 1.9.2 (Vercel, SIL Open Font License 1.1)
 
 Used only by the neutral theme (`dealcleared-match.html`), where it is embedded in the page as a
@@ -89,7 +124,7 @@ cmp package/LICENSE.txt vendor/geist-1.9.2/OFL.txt && echo "OFL identical"
 
 ## Source Sans 3, release 3.052R (Adobe, SIL Open Font License 1.1)
 
-Used only by the "Ellul Solutions" theme (`dealcleared-match-ellul.html`), where it is embedded in
+Used only by the second theme (`dealcleared-match-ellul.html`), where it is embedded in
 the page as a `data:` URL. It is never loaded from a font service or CDN. The neutral release file
 does not contain it.
 

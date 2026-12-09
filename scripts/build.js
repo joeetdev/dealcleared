@@ -5,7 +5,7 @@
  * Reproducible build of the single-file release pages, one per theme:
  *
  *   dealcleared-match.html        neutral DealCleared look (the default)
- *   dealcleared-match-ellul.html  "Ellul Solutions" theme layer
+ *   dealcleared-match-ellul.html  the second theme layer (src/themes/ellul.js)
  *
  *   node scripts/build.js           build both pages, SHA256SUMS and the MCP package's core copy
  *   node scripts/build.js --check   rebuild in memory and confirm the committed files are identical
@@ -25,6 +25,9 @@ const FONT_DIR = 'vendor/source-sans-3.052R';
 const FONT_SUMS = 'vendor/source-sans-3.052R.sha256';
 const GEIST_DIR = 'vendor/geist-1.9.2';
 const GEIST_SUMS = 'vendor/geist-1.9.2.sha256';
+const JSQR_VERSION = '1.4.0';
+const JSQR_DIR = `vendor/jsqr-${JSQR_VERSION}`;
+const JSQR_SUMS = `vendor/jsqr-${JSQR_VERSION}.sha256`;
 const SUMS = 'SHA256SUMS';
 const OUTS = THEMES.map((t) => t.out);
 /** Files the MCP package uses unchanged; copied byte for byte into packages/mcp-local/core/. */
@@ -57,6 +60,7 @@ const MODULES = [
   `${VENDOR_DIR}/utils.js`,
   `${VENDOR_DIR}/themis_error.js`,
   `${VENDOR_DIR}/secure_comparator.js`,
+  `${JSQR_DIR}/jsQR.js`,
 ];
 
 /** @type {(p: string) => Buffer} */
@@ -85,14 +89,16 @@ function verifySums(sumsFile, dir) {
 }
 
 function verifyVendor() {
-  return verifySums(VENDOR_SUMS, VENDOR_DIR).concat(verifySums(FONT_SUMS, FONT_DIR), verifySums(GEIST_SUMS, GEIST_DIR));
+  return verifySums(VENDOR_SUMS, VENDOR_DIR).concat(verifySums(FONT_SUMS, FONT_DIR), verifySums(GEIST_SUMS, GEIST_DIR), verifySums(JSQR_SUMS, JSQR_DIR));
 }
 
-function bundle() {
+/** @param {string[]} vendorChecked files whose hashes were verified */
+function bundle(vendorChecked) {
   const parts = [];
   parts.push('(function () {');
   parts.push('var defs = Object.create(null);');
   for (const id of MODULES) {
+    if (!vendorChecked.includes(id) && !id.startsWith('src/')) throw new Error(`Module ${id} is neither ours nor a verified vendored file`);
     const src = read(id).toString('utf8');
     parts.push(`defs[${JSON.stringify(id)}] = function (module, exports, require) {\n${src}\n};`);
   }
@@ -216,6 +222,7 @@ function buildTheme(theme, shared) {
     WASM_B64: '\n' + wrap(wasm.toString('base64'), 120) + '\n',
     VERSION: pkg.version,
     THEMIS_VERSION: themis.THEMIS_VERSION,
+    JSQR_VERSION,
     THEMIS_WASM_SHA256: themis.THEMIS_WASM_SHA256,
   };
   let html = read('src/page.html').toString('utf8');
@@ -239,7 +246,7 @@ function build() {
   if (pkg.version !== core.TOOL_VERSION) throw new Error(`package.json version ${pkg.version} != core TOOL_VERSION ${core.TOOL_VERSION}`);
   const base = read('src/style.css').toString('utf8');
   if (/url\(|@import/i.test(base)) throw new Error('src/style.css must not load anything');
-  const script = bundle();
+  const script = bundle(vendorChecked);
   if (/<\/(script|style)|<!--|<script/i.test(script)) throw new Error('The script contains a sequence that cannot be inlined in HTML.');
   if (sha256hex(read(`${VENDOR_DIR}/libthemis.wasm`)) !== themis.THEMIS_WASM_SHA256) {
     throw new Error('libthemis.wasm does not match THEMIS_WASM_SHA256 in src/themis.js');
@@ -300,4 +307,4 @@ if (require.main === module) {
   console.log(`vendored files verified: ${r.vendorFiles.length}; MCP core files copied: ${mcp.length}`);
 }
 
-module.exports = { build, sumsFor, mcpCoreFiles, themeCss, MODULES, OUTS, SUMS, MCP_CORE_DIR, MCP_CORE_FILES };
+module.exports = { build, sumsFor, mcpCoreFiles, themeCss, MODULES, OUTS, SUMS, MCP_CORE_DIR, MCP_CORE_FILES, JSQR_VERSION };
