@@ -43,9 +43,21 @@ and without any server.
    run, out of order, replayed or echoed back are rejected before they reach the comparator.
 5. **No false "Same" under tampering, and tampering is visible.** Someone who alters blocks in
    transit, without knowing or correctly guessing an entry, cannot make two different entries show
-   as Same. Each side also shows a check code (a hash of the four blocks as it sent and received
-   them). Any alteration, or a go-between running separate sessions with each side, makes the
-   codes differ. The test suite flips one bit in each byte of every block (896
+   as Same. Each side also shows a check code: the first 80 bits of a SHA-256 hash of the four
+   blocks, each in its one canonical form (the core re-encodes every block it decodes, and refuses
+   any text in front of a block). Any alteration, or a go-between running separate sessions with
+   each side, makes the codes differ, provided the two people compare the codes over a channel the
+   go-between does not control (limit 4).
+   *Why 80 bits.* A go-between running two sessions controls its own messages in each, so it can
+   try many versions of them, each costing it at least a SHA-256 hash (in practice a fresh Secure
+   Comparator message, which costs elliptic-curve work), and look for a pair of sessions whose codes
+   agree. If it could vary both codes freely, that search is a birthday search: about 2^(n/2) tries
+   per side for an n-bit code. The old 48-bit code over the text as received allowed exactly that,
+   by adding text in front of the blocks (2^24 hashes per side, about 32 seconds on one core; section
+   7 of `docs/SECURITY-REVIEW.md`). With canonical blocks, the honest side's last message fixes one
+   code, so the go-between must hit an 80-bit target with the other: about 2^80 tries, and even a
+   birthday search would need 2^40 Secure Comparator runs per side, all within the minutes a check
+   is open. 20 hex characters in five groups is still short enough to read aloud. The test suite flips one bit in each byte of every block (896
    cases, each with a valid copy-paste checksum) and checks that neither side ever reports Same. It
    also checks that, with equal entries, every tampered run that finishes on both sides shows
    different check codes, and that a two-session relay is exposed. If Secure Comparator rejects a
@@ -117,7 +129,8 @@ and without any server.
 4. **Denial and false "Different".** Someone who controls the chat can make a run fail, or make
    one or both sides see Different when the entries are equal. The check codes then differ, so this
    is detected only if the two sides compare codes over a channel that person does not control (a
-   phone call is better than the same chat). Users are told to compare codes and to treat any
+   phone call is better than the same chat). The same holds for a go-between running two sessions:
+   if it also carries the codes, it can read each side the code that side expects. Users are told to compare codes and to treat any
    mismatch as a failed check. Someone who controls the chat can also pose as the other party and
    test one guess per run; comparing check codes over an independent channel exposes that too.
    Doing so (or replaying a whole earlier exchange up to block 3) also **uses up a run** of the deal
@@ -165,6 +178,11 @@ and without any server.
   JavaScript `eval`.
 - The `chk` field in each block is a copy-paste checksum, not a MAC. Integrity in transit comes
   from Secure Comparator's own proofs plus the check code compared by the two people.
+- The check code is computed in the core, inside `Session`, over the canonical encoding of each
+  decoded block (`encodeMessage(decodeMessage(text))`), never over text a caller passes in, and
+  `decodeMessage` refuses anything but whitespace before the block. Friendly reading of chat-app
+  prefixes and whole page messages happens before the core (`parseChatMessage`, `extractBlock`), so
+  no caller (the page, a transport, the MCP server) can make the code depend on extra text.
 - The trap-based no-network test runs each released script's core and Themis parts in a Node `vm`
   sandbox. The user interface is exercised by the browser test, which also checks for zero requests
   and zero policy violations on every route. For this version it was run in Chromium, Firefox and

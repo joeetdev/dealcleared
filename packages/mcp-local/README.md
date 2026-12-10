@@ -63,22 +63,27 @@ Licence: Apache-2.0, see `core/LICENSE` and `core/NOTICE` (copies of the reposit
 | Tool | What it does |
 |---|---|
 | `prepare` | Seals your entry for a deal: `deal_ref` and `entry` (a website domain), or `fields` (and optionally `schema`) for a list. Returns what will be checked (international names in both forms), the **sealed fingerprint** to post to the other side, and where your opening was saved. |
-| `start` | For the side that starts: takes the other side's fingerprint (`their_commitment`) and returns block 1 to send. |
-| `respond` | For the other side: takes their fingerprint and their block 1, and returns block 2 to send. |
-| `take_block` | Takes each next block from the other side and returns the block to send back, if any. A damaged or wrong block is refused without ending the run. |
+| `start` | For the side that starts: takes the other side's fingerprint (`their_commitment`) and returns block 1 to send. Against the page, the fingerprint may be left out: it arrives in their reply. |
+| `respond` | For the other side: takes their fingerprint and their block 1, and returns block 2 to send. Against the page, pass their whole message as `block`: it carries their fingerprint. |
+| `take_block` | Takes each next block (or the page's whole message) from the other side and returns the block to send back, if any. A damaged or wrong block is refused without ending the run. |
 | `result` | **Same** or **Different**, the **check code**, both fingerprints and a record of the check. |
 | `verify_commitment` | Checks an opening (text or file path) against a posted fingerprint, for example in a dispute. |
 
 The flow: agree a deal reference and who starts, `prepare`, swap sealed fingerprints, `start` or
 `respond`, pass blocks with `take_block` until it finishes, then `result`.
 
-**Against someone using the page.** Since version 1.2.0 the page makes the deal reference itself and
-puts the fingerprint and the block of steps 1 and 2 in one message. The protocol underneath is
-unchanged, so the pieces are the same: a page's message contains a `DEALCLEARED-COMMIT-V1|…` line
-(their fingerprint) and a `DEALCLEARED|v1|…` block, and the page accepts a fingerprint line followed
-by a block as one message. A check between this server and the page has **not been tested**; two
-copies of this server, and two copies of the page, have.
-**Read your check codes to each other**, ideally by phone. If they differ, treat the check as failed.
+Every reply comes twice: `send_this_block` (the bare block, for another copy of this server) and
+`send_this_message` (a whole message: a sentence, on steps 1 and 2 this side's fingerprint, then
+the block). Whatever you pass in as `block` (a bare block, a block with a chat app's name in front,
+or a whole message), only the block itself is used, and the check code is computed over its one
+canonical form, so text around a block cannot change the code.
+
+**Against someone using the page.** The page makes the deal reference itself and puts the
+fingerprint and the block of steps 1 and 2 in one message. Pass their whole message to `respond` or
+`take_block` (the deal reference is in it: `DEALCLEARED|v1|<reference>|…`), and send them
+`send_this_message`. Tested both ways round, with Same and Different and matching check codes, in
+Node and with the real page in Chromium, Firefox and WebKit.
+**Read your check codes to each other** (80 bits, 20 characters in five groups), ideally by phone, not through whoever carries the blocks. If they differ, treat the check as failed.
 
 ## Limits
 
