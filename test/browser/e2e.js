@@ -151,7 +151,7 @@ async function newParty(browser, name, log, file, size = null, opts = {}) {
   await page.waitForSelector('#lib-status.ok', { timeout: 30000 });
   /** Press a control the way this party does: a tap on the phone, a click on the desktop. */
   const press = (/** @type {string} */ sel) => (sz.touch ? page.tap(sel) : page.click(sel));
-  return { context, page, name, touch: !!sz.touch, press };
+  return { context, page, name, touch: !!sz.touch, press, log, engine: browser.browserType().name() };
 }
 
 /** Bring a party's window to the front before acting in it, as a person would. */
@@ -314,8 +314,89 @@ async function dropFile(p, name, type, bytes) {
   await p.page.dispatchEvent('body', 'drop', { dataTransfer: dt });
 }
 
-/** A paste anywhere on the page (not in the box): the clipboard event a real paste makes. */
+/**
+ * Make a party's window the active one, so that it takes the keyboard. Chromium and WebKit treat
+ * every test window as active. Firefox's headless build activates a window only when it is opened
+ * or clicked, and until then Tab, Enter on a button and a paste do nothing in it; so there the
+ * window is clicked once, in its top left corner where there is no control. (A person does this by
+ * switching windows.) The click takes the focus off whatever had it.
+ */
+async function activate(p) {
+  await p.page.bringToFront();
+  if (p.engine !== 'firefox') return;
+  await p.page.evaluate(() => window.scrollTo(0, 0));
+  const hit = await p.page.evaluate(() => {
+    const el = document.elementFromPoint(2, 2);
+    return el ? el.tagName : '';
+  });
+  assert.match(hit, /^(HTML|BODY|MAIN)$/, 'the corner clicked to activate the window holds no control');
+  await p.page.mouse.click(2, 2);
+}
+
+/** The one message WebKit logs, and the one violation it reports, when Playwright's screenshot is refused its style element. */
+const TOOL_STYLE_REFUSED = "console: Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear in the style-src directive of the Content Security Policy.";
+const TOOL_STYLE_VIOLATION = 'style-src-elem inline';
+/** How many times the page's policy refused the screenshot tool's style element (WebKit only), for the summary. */
+let toolStylesRefused = 0;
+
+/**
+ * A picture of one element as the engine really painted it: what a camera or a screenshot would hold.
+ *
+ * In WebKit, Playwright's screenshot first adds an empty <style> element to the page, and the page's
+ * Content-Security-Policy refuses it (style-src has hashes only). That refusal is the policy working
+ * against the test tool, not something the page did. So around each picture this accounts for exactly
+ * that: one console message and one style-src-elem violation from this party, no more and nothing
+ * else, and takes those two entries out so that the "no errors, no violations" checks stay strict.
+ * Chromium and Firefox add no element, and there nothing at all may appear.
+ */
+async function shoot(p, sel) {
+  const violations = () => p.page.evaluate(() => (/** @type {any} */ (window).__cspViolations || []).slice());
+  const mine = `${p.name} ${TOOL_STYLE_REFUSED}`;
+  const errorsBefore = p.log.errors.filter((e) => e === mine).length;
+  const vBefore = await violations();
+  const shot = await p.page.locator(sel).screenshot();
+  const vAfter = await violations(); // also a round trip: the console message has arrived by now
+  const added = vAfter.slice(vBefore.length);
+  const logged = p.log.errors.filter((e) => e === mine).length - errorsBefore;
+  if (p.engine === 'webkit') {
+    assert.deepStrictEqual(added, [TOOL_STYLE_VIOLATION], 'the screenshot tool\'s style element, and only that, was refused');
+    assert.strictEqual(logged, 1, 'one console message for the refused style element');
+    await p.page.evaluate((n) => {
+      /** @type {any} */ (window).__cspViolations.splice(n, 1);
+    }, vBefore.length);
+    p.log.errors.splice(p.log.errors.lastIndexOf(mine), 1);
+    toolStylesRefused++;
+  } else {
+    assert.deepStrictEqual(added, [], 'taking a picture changes nothing in the page');
+    assert.strictEqual(logged, 0);
+  }
+  return shot;
+}
+
+/**
+ * A paste anywhere on the page (not in the box).
+ *
+ * Chromium and WebKit: the clipboard event a real paste makes, built in the page with the text in it.
+ * Firefox gives an event built by a script an empty clipboard, whatever it was built with, so there
+ * the paste is a real one: the text is copied with the keyboard in a scratch window of the same
+ * browser, and Control+V is pressed in the party's window with the focus on `sel`.
+ */
 async function pasteAnywhere(p, message, sel = 'body') {
+  if (p.engine === 'firefox') {
+    const scratch = await p.context.newPage();
+    await scratch.setContent('<!doctype html><title>scratch</title><textarea id="t"></textarea>');
+    await scratch.fill('#t', message);
+    await scratch.focus('#t');
+    await scratch.keyboard.press('Control+A');
+    await scratch.keyboard.press('Control+C');
+    await scratch.close();
+    await activate(p);
+    if (sel !== 'body') await p.page.focus(sel);
+    const at = await p.page.evaluate(() => (document.activeElement && document.activeElement.id) || 'body');
+    assert.strictEqual(at, sel === 'body' ? 'body' : sel.replace(/^#/, ''), 'the focus is where the paste is meant to land');
+    await p.page.keyboard.press('Control+V');
+    return;
+  }
   await p.page.evaluate(
     ([m, s]) => {
       const d = new DataTransfer();
@@ -711,7 +792,7 @@ async function runEngine(engine, browser) {
     await refused('That is not a DealCleared message. Copy their whole message and paste it again.');
     await b.page.setInputFiles('#in-photo', { name: 'x.png', mimeType: 'image/png', buffer: Buffer.from(evil + 'not a picture at all') });
     await refused('That file is not a picture this browser can read. Use a photo or screenshot of the QR code.');
-    await b.page.setInputFiles('#in-photo', { name: 'blank.png', mimeType: 'image/png', buffer: await b.page.locator('#in-label').screenshot() });
+    await b.page.setInputFiles('#in-photo', { name: 'blank.png', mimeType: 'image/png', buffer: await shoot(b, '#in-label') });
     await refused('No QR code was found in that picture. Take it closer and straight on, then try again.');
     await b.page.setInputFiles('#in-photo', { name: 'other.png', mimeType: 'image/png', buffer: qrPng('https://example.com/' + evil) });
     await refused('That is not a DealCleared message. Copy their whole message and paste it again.');
@@ -975,7 +1056,7 @@ async function runEngine(engine, browser) {
         assert.strictEqual(await from.page.getAttribute('#out-qr', 'aria-expanded'), 'true');
         assert.strictEqual(await decodeShownQr(from), await linkOf(from), 'an independent decoder reads the link from the code');
         await assertLayout(from.page, `${at} QR`);
-        const shot = await from.page.locator('#out-qr-svg').screenshot(); // what a camera or a screenshot would hold
+        const shot = await shoot(from, '#out-qr-svg'); // what a camera or a screenshot would hold
         await front(to);
         await visible(to, '#view-paste');
         if (step === 2) await dropFile(to, 'photo.png', 'image/png', shot);
@@ -985,7 +1066,13 @@ async function runEngine(engine, browser) {
       await done(l, a, b);
     });
 
-    await T(`${at} QR code by camera: the page opens the camera, reads the code on the device and closes the camera`, async () => {
+    // What each engine's test camera can show decides what is exercised, and the name says which.
+    const cameraTest = {
+      chromium: 'the page opens the camera, reads the code on the device and closes the camera',
+      firefox: 'the page opens the camera and Stop closes it (the test camera shows no code, so no code is read from it); then the code is read from a photo',
+      webkit: 'refused without permission in plain words; allowed, the camera opens and Stop closes it (the test camera shows no code, so no code is read from it); then the code is read from a photo',
+    }[engine];
+    await T(`${at} QR code by camera: ${cameraTest}`, async () => {
       const l = newLog();
       // Party A is played here in Node with the same core, so that its invite can be put in front of the camera.
       const th = await themis();
@@ -1008,15 +1095,30 @@ async function runEngine(engine, browser) {
       try {
         await b.press('#go-receive');
         assert.strictEqual(await b.page.isVisible('#in-scan'), true);
+        if (engine === 'webkit') {
+          // Not allowed yet: the page says so in plain words, names the other route, and opens nothing.
+          await b.press('#in-scan');
+          await b.page.waitForFunction(() => document.querySelector('#toast').textContent !== '');
+          assert.strictEqual(await text(b, '#toast'), 'The camera was not allowed. Allow it, or use "QR code from a photo" instead.');
+          assert.strictEqual(await b.page.locator('video').count(), 0);
+          assert.strictEqual(await b.page.isVisible('#scan-box'), false);
+          assert.strictEqual(await b.page.getAttribute('#in-scan', 'aria-expanded'), 'false');
+          assert.strictEqual(await text(b, '#in-scan'), 'Scan a QR code');
+          await b.context.grantPermissions(['camera']); // the person allows it
+        }
         await b.press('#in-scan');
         if (engine === 'chromium') {
           // The film shows the invite: the page reads it, moves on, and lets the camera go.
           await visible(b, '#view-entry');
           assert.strictEqual(await text(b, '#entry-note'), `This is a new check: ${ref.toLowerCase()}.`);
           assert.strictEqual(await b.page.locator('video').count(), 0, 'the camera view is removed');
-        } else if (engine === 'firefox') {
-          // Firefox's test camera shows a moving pattern, not a code: the camera opens, finds nothing, and Stop closes it.
+        } else {
+          // Firefox's and WebKit's test cameras show a moving pattern, not a code, and cannot be given a
+          // picture: the camera opens, real frames arrive, nothing is found, and Stop closes it. Reading a
+          // code from camera frames is exercised in Chromium only; here the code then comes from a photo.
           await visible(b, '#scan-box');
+          assert.strictEqual(await b.page.getAttribute('#in-scan', 'aria-expanded'), 'true');
+          assert.strictEqual(await text(b, '#in-scan'), 'Stop the camera');
           await b.page.waitForFunction(() => {
             const v = document.querySelector('video');
             return v && v.readyState >= 2 && v.videoWidth > 0;
@@ -1025,15 +1127,11 @@ async function runEngine(engine, browser) {
           await b.press('#scan-stop');
           assert.strictEqual(await b.page.locator('video').count(), 0);
           assert.strictEqual(await b.page.isVisible('#scan-box'), false);
+          assert.strictEqual(await text(b, '#in-scan'), 'Scan a QR code');
+          assert.strictEqual(await b.page.isVisible('#view-paste'), true, 'nothing was read from the test pattern');
           await b.page.setInputFiles('#in-photo', { name: 'invite.png', mimeType: 'image/png', buffer: qrPng(LINK_BASE + core.messageToFragment(invite)) });
           await visible(b, '#view-entry');
-        } else {
-          // No camera in this engine's test build: the page says so in plain words and offers the photo route.
-          await b.page.waitForFunction(() => /camera/i.test(document.querySelector('#toast').textContent) || !document.querySelector('#scan-box').hidden);
-          if (await b.page.isVisible('#scan-box')) await b.press('#scan-stop');
-          else assert.match(await text(b, '#toast'), /Use "QR code from a photo" instead\.$/);
-          await b.page.setInputFiles('#in-photo', { name: 'invite.png', mimeType: 'image/png', buffer: qrPng(LINK_BASE + core.messageToFragment(invite)) });
-          await visible(b, '#view-entry');
+          assert.strictEqual(await text(b, '#entry-note'), `This is a new check: ${ref.toLowerCase()}.`);
         }
         await enter(b, 'https://example.com/');
         await heading(b, 'Send your reply');
@@ -1150,20 +1248,64 @@ async function runEngine(engine, browser) {
     assert.deepStrictEqual(escaped(), [], 'every attempted request must be blocked by the CSP');
   });
 
-  await T('offline: with the network switched off, a whole check runs from the file, QR code included', async () => {
+  // Playwright's "offline" switch in WebKit also fails every read of a Blob or File, even one made in
+  // the page's own memory (a browser that is merely offline does not do that). So in WebKit no picture
+  // can be handed to an offline page by this tool: there the code drawn offline is read by the
+  // independent decoder and its link is pasted, and the test first proves that Blob reads really are
+  // what the tool breaks. Reading a picture back is exercised online, in the QR code tests above.
+  const offlineTest =
+    engine === 'webkit'
+      ? 'a whole check runs from the file; each QR code drawn offline is decoded independently and its link pasted (this tool\'s offline switch breaks every Blob read in WebKit, so no picture is read back offline here)'
+      : 'a whole check runs from the file, QR code included';
+  await T(`offline: with the network switched off, ${offlineTest}`, async () => {
     const l = newLog();
     const a = await newParty(browser, 'A', l, NEUTRAL);
     const b = await newParty(browser, 'B', l, NEUTRAL);
+    /** Can this page read a Blob it has just made in memory? */
+    const blobReads = (p) =>
+      p.page.evaluate(
+        () =>
+          new Promise((res) => {
+            const r = new FileReader();
+            r.onload = () => res(r.result === 'in memory');
+            r.onerror = () => res(false);
+            r.readAsText(new Blob(['in memory'], { type: 'text/plain' }));
+          })
+      );
+    assert.deepStrictEqual([await blobReads(a), await blobReads(b)], [true, true], 'online, a page reads its own Blob');
     await a.context.setOffline(true);
     await b.context.setOffline(true);
+    for (const p of [a, b]) assert.strictEqual(await p.page.evaluate(() => navigator.onLine), false, 'the page is offline');
+    const picturesWork = [await blobReads(a), await blobReads(b)];
+    if (engine === 'webkit') {
+      assert.deepStrictEqual(picturesWork, [false, false], 'if Blob reads now work offline in WebKit, use the picture route here as in the other engines');
+      // Each failed probe logged one line; those two lines are the probe's, and nothing else may be there.
+      const line = 'console: Failed to load resource: WebKit encountered an internal error';
+      assert.deepStrictEqual(l.errors, [`A ${line}`, `B ${line}`]);
+      l.errors.length = 0;
+    } else {
+      assert.deepStrictEqual(picturesWork, [true, true]);
+    }
+    let pictures = 0;
+    let links = 0;
     const route = async (from, to) => {
       await front(from);
       await from.press('#out-qr');
-      const shot = await from.page.locator('#out-qr-svg').screenshot();
+      await visible(from, '#out-qr-box');
+      const link = await linkOf(from);
+      assert.strictEqual(await decodeShownQr(from), link, 'the code drawn offline holds the link');
+      if (engine === 'webkit') {
+        await deliver(to, link);
+        links++;
+        return;
+      }
+      const shot = await shoot(from, '#out-qr-svg');
       await front(to);
       await to.page.setInputFiles('#in-photo', { name: 'photo.png', mimeType: 'image/png', buffer: shot });
+      pictures++;
     };
     assert.deepStrictEqual((await check(a, b, { domainA: 'example.com', domainB: 'example.com', route })).slice(0, 2), ['Same', 'Same']);
+    assert.deepStrictEqual([pictures, links], engine === 'webkit' ? [0, 4] : [4, 0]);
     await done(l, a, b);
   });
 
@@ -1208,7 +1350,11 @@ async function runEngine(engine, browser) {
     }
   });
 
-  await T('every control has an accessible name, errors are announced, and a whole check can be done by keyboard alone', async () => {
+  const keyboardTest =
+    engine === 'firefox'
+      ? 'a whole check can be done by keyboard inside the page (switching between the two test windows takes one click on an empty corner in Firefox)'
+      : 'a whole check can be done by keyboard alone';
+  await T(`every control has an accessible name, errors are announced, and ${keyboardTest}`, async () => {
     for (const file of [NEUTRAL, ELLUL]) {
       const klog = newLog();
       const a = await newParty(browser, 'A', klog, file);
@@ -1229,16 +1375,31 @@ async function runEngine(engine, browser) {
       assert.deepStrictEqual(unnamed, [], `${file}: controls without a name or role`);
       const focus = (p) => p.page.evaluate(() => document.activeElement && document.activeElement.id);
       const tabTo = async (p, id) => {
-        for (let i = 0; i < 40; i++) {
-          if ((await focus(p)) === id) return;
-          await p.page.keyboard.press('Tab');
+        // Tab forwards; where Tab stops moving (Firefox's headless build has no toolbar for the focus to
+        // pass through after the last control, so it does not come round to the top), Shift+Tab backwards.
+        for (const k of ['Tab', 'Shift+Tab']) {
+          for (let i = 0, was = null; i < 40; i++) {
+            const at = await p.page.evaluate(() => {
+              const el = document.activeElement;
+              return el ? el.id || el.tagName + ':' + el.textContent.trim().slice(0, 20) : '';
+            });
+            if (at === id) return;
+            if (at === was) break;
+            was = at;
+            await p.page.keyboard.press(k);
+          }
         }
-        assert.fail(`${file}: ${id} was not reached with Tab`);
+        assert.fail(`${file}: ${id} was not reached with Tab or Shift+Tab`);
       };
       const key = (p, k) => p.page.keyboard.press(k);
       // A: the first choice has the focus; Enter, type, Enter, Enter.
       await front(a);
       assert.strictEqual(await focus(a), 'go-start');
+      if (engine === 'firefox') {
+        // Switching to this window takes one click in Firefox (see activate); Tab then finds the first choice again.
+        await activate(a);
+        await tabTo(a, 'go-start');
+      }
       await key(a, 'Enter');
       await a.page.waitForFunction(() => document.activeElement.id === 'domain');
       await a.page.keyboard.type('example.com');
@@ -1249,7 +1410,7 @@ async function runEngine(engine, browser) {
       await a.page.waitForFunction(() => document.activeElement.id === 'out-copy');
       assert.notStrictEqual(await text(a, '#out-copy'), '');
       // B: Tab to the second choice; the box has the focus; the message goes in with the keyboard.
-      await front(b);
+      await activate(b);
       await tabTo(b, 'go-receive');
       await key(b, 'Enter');
       await b.page.waitForFunction(() => document.activeElement.id === 'in-msg');
@@ -1262,7 +1423,7 @@ async function runEngine(engine, browser) {
       await heading(b, 'Send your reply');
       for (const [from, to] of [[b, a], [a, b], [b, a]]) {
         const m = await out(from);
-        await front(to);
+        await activate(to);
         await tabTo(to, 'in-msg');
         const was = await out(to);
         await to.page.keyboard.insertText(m);
@@ -1299,6 +1460,8 @@ async function runEngine(engine, browser) {
           const b = await mk('B');
           const label = `${file} ${colorScheme} @${size.id}`;
           const measure = async (p, state) => {
+            // Colours are measured once they have settled, not part of the way through a transition.
+            await p.page.evaluate(() => Promise.all(document.getAnimations().map((x) => x.finished.catch(() => null))));
             const r = await contrastFailures(p.page);
             assert.deepStrictEqual(r.bad, [], `${label}, ${state}`);
             assert.ok(r.measured >= 5, `${label}, ${state}: only ${r.measured} texts measured`);
@@ -1325,6 +1488,12 @@ async function runEngine(engine, browser) {
           await a.press('#in-submit');
           await visible(a, '#in-error-box');
           await a.press('#out-copy');
+          await a.page.waitForFunction(() => /^(Copied|Select it and copy)$/.test(document.querySelector('#out-copy').textContent));
+          if (!size.touch) {
+            // The pointer is still resting on the button that was just pressed ("Copied" under the pointer was unreadable once).
+            await a.page.hover('#out-copy');
+            assert.strictEqual(await a.page.evaluate(() => document.querySelector('#out-copy').matches(':hover')), true);
+          }
           await measure(a, 'send and receive, QR code, an error and a notice');
           await a.press('#in-error-action');
           await a.press('#reset');
@@ -1384,6 +1553,9 @@ async function runEngine(engine, browser) {
     const p = passed - before.passed;
     const f = failed - before.failed;
     summary.push(`${engine} ${browser.version()}: ${p} passed, ${f} failed of ${EXPECTED_PER_ENGINE}`);
+    if (engine === 'webkit') {
+      summary.push(`  webkit: ${toolStylesRefused} pictures were taken; each time the page's Content-Security-Policy refused the screenshot tool's style element, and nothing else`);
+    }
     if (p + f !== EXPECTED_PER_ENGINE || f !== 0) problems++;
   }
   console.log('\n' + summary.join('\n'));
