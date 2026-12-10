@@ -892,12 +892,9 @@ function start(doc, win) {
     $('in-scan').setAttribute('aria-expanded', 'true');
     $('in-scan').textContent = 'Stop the camera';
     scan = { stream, video, timer: 0, stopAt: Date.now() + SCAN_TIMEOUT_MS, attachedAt: Date.now() };
-    try {
-      await video.play();
-    } catch (e) {
-      /* the frames are still read below once they arrive */
-    }
-    if (!scan) return;
+    // Not waited for: where the view never starts, play() never settles either, and the loop below
+    // (which attaches the camera again) would never begin.
+    video.play().catch(() => {});
     let reading = false;
     let frames = 0;
     scan.timer = win.setInterval(async () => {

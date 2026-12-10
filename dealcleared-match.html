@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-4uEsNx4/Pb8cB/zcpoFEcH4HnHfMyT644v/j5WNG6xo=' 'wasm-unsafe-eval'; style-src 'sha256-Afkod7P6mi2Xm/xLSuOva6qgJVvSko5gj/u34MsM90g='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R/aoAEobsikgMEdpwA5VCTI+bYZKaC3wckbbDcDIcM4=' 'wasm-unsafe-eval'; style-src 'sha256-Afkod7P6mi2Xm/xLSuOva6qgJVvSko5gj/u34MsM90g='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="DealCleared Match: find out if you and another party share a buyer, without revealing it. Runs offline in your browser.">
@@ -26259,12 +26259,9 @@ function start(doc, win) {
     $('in-scan').setAttribute('aria-expanded', 'true');
     $('in-scan').textContent = 'Stop the camera';
     scan = { stream, video, timer: 0, stopAt: Date.now() + SCAN_TIMEOUT_MS, attachedAt: Date.now() };
-    try {
-      await video.play();
-    } catch (e) {
-      /* the frames are still read below once they arrive */
-    }
-    if (!scan) return;
+    // Not waited for: where the view never starts, play() never settles either, and the loop below
+    // (which attaches the camera again) would never begin.
+    video.play().catch(() => {});
     let reading = false;
     let frames = 0;
     scan.timer = win.setInterval(async () => {
