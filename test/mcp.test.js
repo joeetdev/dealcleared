@@ -10,6 +10,8 @@ const { spawnSync } = require('child_process');
 const { test } = require('./harness.js');
 const { ROOT } = require('./helpers.js');
 const { McpClient, mcpMatch, BIN, TRAP } = require('./mcp-client.js');
+const core = require('../src/core.js');
+const { themis } = require('./helpers.js');
 
 const PKG = path.join(ROOT, 'packages/mcp-local');
 
@@ -59,7 +61,7 @@ test('MCP: two local servers complete a match: Same, Different, with matching ch
   await withPair(async (A, B) => {
     const same = await mcpMatch(A, B, { deal: 'DEAL-001', entryA: 'https://www.Example.com/about', entryB: 'example.com' });
     assert.deepStrictEqual([same.ra.result, same.rb.result], ['Same', 'Same']);
-    assert.match(same.ra.check_code, /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+    assert.match(same.ra.check_code, /^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/);
     assert.strictEqual(same.ra.check_code, same.rb.check_code);
     assert.strictEqual(same.ra.their_fingerprint, same.b.sealed_fingerprint);
     assert.match(same.ra.record, /^DEALCLEARED-RECORD-V1\n/);
@@ -69,6 +71,131 @@ test('MCP: two local servers complete a match: Same, Different, with matching ch
     assert.strictEqual(diff.ra.check_code, diff.rb.check_code);
     // The entry never appears in what the assistant is told to send: only fingerprints and blocks.
     for (const s of diff.steps) if (s.send_this_block) assert.ok(!/example/.test(s.send_this_block));
+  });
+});
+
+test('MCP: finding R1: text in front of a block cannot change the code, and a two-session relay is exposed', async () => {
+  // Honest run, every block passed with a chat-app prefix: the package reads only the block, and the
+  // core keeps only its canonical form, so both codes still match.
+  await withPair(async (A, B) => {
+    const junk = (n, b) => `Alex, 10:4${n}: ` + 'X'.repeat(n * 7) + ' ' + b;
+    const pa = await A.ok('prepare', { deal_ref: 'DEAL-050', entry: 'example.com' });
+    const pb = await B.ok('prepare', { deal_ref: 'DEAL-050', entry: 'example.com' });
+    const s1 = await A.ok('start', { deal_ref: 'DEAL-050', their_commitment: pb.sealed_fingerprint });
+    const s2 = await B.ok('respond', { deal_ref: 'DEAL-050', their_commitment: pa.sealed_fingerprint, block: junk(1, s1.send_this_block) });
+    const s3 = await A.ok('take_block', { deal_ref: 'DEAL-050', block: junk(2, s2.send_this_block) });
+    const s4 = await B.ok('take_block', { deal_ref: 'DEAL-050', block: junk(3, s3.send_this_block) });
+    const s5 = await A.ok('take_block', { deal_ref: 'DEAL-050', block: junk(4, s4.send_this_block) });
+    assert.ok(s4.finished && s5.finished);
+    for (const s of [s2, s3, s4, s5]) assert.ok(!s.rejected, JSON.stringify(s.rejected));
+    const [ra, rb] = [await A.ok('result', { deal_ref: 'DEAL-050' }), await B.ok('result', { deal_ref: 'DEAL-050' })];
+    assert.deepStrictEqual([ra.result, rb.result], ['Same', 'Same']);
+    assert.strictEqual(ra.check_code, rb.check_code);
+  });
+  // A relay with two sessions of its own (M1 talks to A, M2 talks to B) forwards every block with
+  // text of its choosing in front. Both sides see Same; the codes differ.
+  const M1 = new McpClient();
+  const M2 = new McpClient();
+  try {
+    await M1.init();
+    await M2.init();
+    await withPair(async (A, B) => {
+      const deal = 'DEAL-051';
+      const relay = (n, b) => `fwd ${n} ` + 'Z'.repeat(n * 11) + ': ' + b;
+      const [pa, pm1, pm2, pb] = await Promise.all([A, M1, M2, B].map((c) => c.ok('prepare', { deal_ref: deal, entry: 'example.com' })));
+      const a1 = await A.ok('start', { deal_ref: deal, their_commitment: pm1.sealed_fingerprint });
+      const m2 = await M1.ok('respond', { deal_ref: deal, their_commitment: pa.sealed_fingerprint, block: relay(1, a1.send_this_block) });
+      const a3 = await A.ok('take_block', { deal_ref: deal, block: relay(2, m2.send_this_block) });
+      const m4 = await M1.ok('take_block', { deal_ref: deal, block: relay(3, a3.send_this_block) });
+      await A.ok('take_block', { deal_ref: deal, block: relay(4, m4.send_this_block) });
+      const n1 = await M2.ok('start', { deal_ref: deal, their_commitment: pb.sealed_fingerprint });
+      const b2 = await B.ok('respond', { deal_ref: deal, their_commitment: pm2.sealed_fingerprint, block: relay(5, n1.send_this_block) });
+      const n3 = await M2.ok('take_block', { deal_ref: deal, block: relay(6, b2.send_this_block) });
+      const b4 = await B.ok('take_block', { deal_ref: deal, block: relay(7, n3.send_this_block) });
+      await M2.ok('take_block', { deal_ref: deal, block: relay(8, b4.send_this_block) });
+      const [ra, rm1, rm2, rb] = await Promise.all([A, M1, M2, B].map((c) => c.ok('result', { deal_ref: deal })));
+      assert.deepStrictEqual([ra.result, rb.result], ['Same', 'Same']);
+      assert.strictEqual(ra.check_code, rm1.check_code, 'A and the relay\'s first session agree');
+      assert.strictEqual(rb.check_code, rm2.check_code, 'B and the relay\'s second session agree');
+      assert.notStrictEqual(ra.check_code, rb.check_code, 'A and B see different codes');
+    });
+  } finally {
+    await M1.close();
+    await M2.close();
+  }
+  assert.deepStrictEqual(M1.trapHits().concat(M2.trapHits()), []);
+});
+
+/**
+ * One side of a check done the way the page does it (src/ui.js): whole chat messages from
+ * formatChatMessage, read with parseIncoming, only the block passed to the Session.
+ */
+async function pageSide(role, dealRef, entry) {
+  const t = await themis();
+  const canonical = core.domainSecret(core.normaliseDomain(entry).value);
+  const commitment = await core.createCommitment(dealRef, canonical);
+  const session = new core.Session({ role, dealRef, canonicalSecret: canonical, createComparator: t.createComparator });
+  return {
+    commitment,
+    theirs: /** @type {any} */ (null),
+    session,
+    async start() {
+      return core.formatChatMessage({ block: await session.start(), commitmentLine: commitment.line });
+    },
+    async take(text) {
+      const m = await core.parseIncoming(text);
+      if (m.commitment) this.theirs = m.commitment.commitment;
+      if ((m.step === 1 || m.step === 2) && !this.theirs) throw new Error('page: no fingerprint');
+      const r = await session.receive(m.block);
+      return r.outgoing ? core.formatChatMessage({ block: r.outgoing, commitmentLine: m.step === 1 ? commitment.line : null }) : null;
+    },
+  };
+}
+
+test('MCP: interoperates with the page: whole page messages in, page-ready messages out, both directions, matching codes', async () => {
+  await withPair(async (M) => {
+    for (const [deal, mine, theirs, expect] of [
+      ['DEAL-060', 'https://www.example.com/', 'example.com', 'Same'],
+      ['DEAL-061', 'example.com', 'example.org', 'Different'],
+    ]) {
+      // The page starts, the MCP server responds; no separate fingerprint is passed: it is in the message.
+      const P = await pageSide('initiator', deal, theirs);
+      const pm = await M.ok('prepare', { deal_ref: deal, entry: mine });
+      const s2 = await M.ok('respond', { deal_ref: deal, block: await P.start() });
+      assert.match(s2.send_this_message, /^DealCleared check, my reply\./);
+      assert.ok(s2.send_this_message.includes(pm.sealed_fingerprint), 'step 2 carries the MCP side\'s fingerprint');
+      const p3 = await P.take(s2.send_this_message);
+      assert.strictEqual(P.theirs, core.parseCommitment(pm.sealed_fingerprint).commitment);
+      const s4 = await M.ok('take_block', { deal_ref: deal, block: /** @type {string} */ (p3) });
+      assert.ok(s4.finished);
+      assert.strictEqual(await P.take(s4.send_this_message), null);
+      const r = await M.ok('result', { deal_ref: deal });
+      assert.strictEqual(r.result, expect);
+      assert.strictEqual(r.their_fingerprint, P.commitment.line);
+      assert.strictEqual(r.check_code, await P.session.checkCode());
+    }
+    // The MCP server starts without the page's fingerprint; it arrives in the page's reply.
+    const deal = 'DEAL-062';
+    const P = await pageSide('responder', deal, 'example.com');
+    await M.ok('prepare', { deal_ref: deal, entry: 'www.example.com' });
+    const s1 = await M.ok('start', { deal_ref: deal });
+    const p2 = await P.take(s1.send_this_message);
+    // A reply without the fingerprint is refused before it is used.
+    const bare = await M.call('take_block', { deal_ref: deal, block: (await core.parseChatMessage(p2)).block });
+    assert.ok(bare.isError && /fingerprint is missing/.test(bare.text), bare.text);
+    const s3 = await M.ok('take_block', { deal_ref: deal, block: /** @type {string} */ (p2) });
+    const p4 = await P.take(s3.send_this_message);
+    const s5 = await M.ok('take_block', { deal_ref: deal, block: /** @type {string} */ (p4) });
+    assert.ok(s5.finished);
+    const r = await M.ok('result', { deal_ref: deal });
+    assert.strictEqual(r.result, 'Same');
+    assert.strictEqual(r.their_fingerprint, P.commitment.line);
+    assert.strictEqual(r.check_code, await P.session.checkCode());
+    // respond with neither a fingerprint nor a page message is refused.
+    await M.ok('prepare', { deal_ref: 'DEAL-063', entry: 'example.com' });
+    const Q = await pageSide('initiator', 'DEAL-063', 'example.com');
+    const noFp = await M.call('respond', { deal_ref: 'DEAL-063', block: (await core.parseChatMessage(await Q.start())).block });
+    assert.ok(noFp.isError && /fingerprint is missing/.test(noFp.text), noFp.text);
   });
 });
 

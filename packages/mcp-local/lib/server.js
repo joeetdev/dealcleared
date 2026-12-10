@@ -16,7 +16,11 @@ const SAFETY =
 
 const dealRef = { type: 'string', description: 'The deal reference both sides agreed, e.g. DEAL-001 (letters, digits, "-" and "_").' };
 const theirCommitment = { type: 'string', description: 'The other side\'s sealed fingerprint, as they posted it (DEALCLEARED-COMMIT-V1|...).' };
-const block = { type: 'string', description: 'The block the other side sent, exactly as received (DEALCLEARED|v1|...).' };
+const block = {
+  type: 'string',
+  description:
+    'The block the other side sent (DEALCLEARED|v1|...), or their whole message if they use the DealCleared page. Only the block itself is ever used for the check code.',
+};
 const retryAgreed = { type: 'boolean', description: 'Set true only if BOTH sides agreed to a retry of this deal (the second and last run allowed).' };
 
 const TOOLS = [
@@ -42,11 +46,12 @@ const TOOLS = [
     name: 'start',
     description:
       'Step 2, for the side that starts. Records the other side\'s sealed fingerprint and creates block 1. ' +
-      'Send the returned block to the other side, then pass their reply to take_block. ' + SAFETY,
+      'Send the returned block to the other side (send_this_message if they use the DealCleared page), then pass their reply to take_block. ' +
+      'their_commitment may be left out only when the other side uses the DealCleared page: their fingerprint then arrives in their reply. ' + SAFETY,
     inputSchema: {
       type: 'object',
       properties: { deal_ref: dealRef, their_commitment: theirCommitment, retry_agreed: retryAgreed },
-      required: ['deal_ref', 'their_commitment'],
+      required: ['deal_ref'],
       additionalProperties: false,
     },
   },
@@ -54,11 +59,11 @@ const TOOLS = [
     name: 'respond',
     description:
       'Step 2, for the side that does not start. Records the other side\'s sealed fingerprint, takes their first block (step 1) ' +
-      'and returns block 2 to send back. ' + SAFETY,
+      'and returns block 2 to send back. their_commitment may be left out when block is a whole message from the DealCleared page, which carries it. ' + SAFETY,
     inputSchema: {
       type: 'object',
       properties: { deal_ref: dealRef, their_commitment: theirCommitment, block, retry_agreed: retryAgreed },
-      required: ['deal_ref', 'their_commitment', 'block'],
+      required: ['deal_ref', 'block'],
       additionalProperties: false,
     },
   },
