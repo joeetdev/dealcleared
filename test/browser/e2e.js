@@ -213,6 +213,10 @@ async function receive(p, invite, domain) {
 
 /** A notice on screen never covers a control, a field or the QR code (client simulation F6). */
 async function assertToastClear(p, label) {
+  // Measured as a person sees it: once the page in front has drawn a frame (a page in the background
+  // draws none, so anything the page does after a scroll has not happened yet there).
+  await p.page.bringToFront();
+  await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50)))));
   const covered = await p.page.evaluate(() => {
     const t = document.getElementById('toast');
     if (!t || t.hidden || t.classList.contains('inline')) return [];
