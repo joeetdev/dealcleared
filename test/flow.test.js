@@ -56,7 +56,7 @@ test('a chat message carries the block and, on steps 1 and 2, the sender\'s fing
   const other = await core.createCommitment('OTHER-REF-01', D);
   await assert.rejects(core.parseChatMessage(core.formatChatMessage({ block, commitmentLine: other.line })), /missing or changed/);
   // Damage, junk and two messages at once.
-  await assert.rejects(core.parseChatMessage(msg.replace(/.(\|chk=)/, 'A$1')), /missing or changed/);
+  await assert.rejects(core.parseChatMessage(msg.replace(/(.)(\|chk=)/, (m, ch, rest) => (ch === 'A' ? 'B' : 'A') + rest)), /missing or changed/);
   await assert.rejects(core.parseChatMessage('hello there'), /not a DealCleared message/);
   await assert.rejects(core.parseChatMessage(msg + '\n' + msg), /more than one message/);
   // The list marker rides along when the check compares list choices.
@@ -64,6 +64,43 @@ test('a chat message carries the block and, on steps 1 and 2, the sender\'s fing
   const lm = await core.parseChatMessage(core.formatChatMessage({ block, commitmentLine: c.line, listFingerprint: fp }));
   assert.strictEqual(lm.listFingerprint, fp);
   A._destroy();
+});
+
+test('client simulation F2: text after a message (a signature, a mail footer, a quoted reply) is left out, and the core still gets only the block', async () => {
+  const t = await themis();
+  const ref = core.generateDealRef();
+  const A = new core.Session({ role: 'initiator', dealRef: ref, canonicalSecret: D, createComparator: t.createComparator });
+  const B = new core.Session({ role: 'responder', dealRef: ref, canonicalSecret: D, createComparator: t.createComparator });
+  const c = await core.createCommitment(ref, D);
+  const block = await A.start();
+  const msg = core.formatChatMessage({ block, commitmentLine: c.line });
+  const quote = (m) => m.split('\n').map((l) => '> ' + l).join('\n');
+  const variants = {
+    signature: msg + '\n\nKind regards,\nSam Broker\nSent from my iPhone',
+    dashes: msg + '\n\n-- \nSam Broker\nAcme Data Ltd | +44 20 0000 0000\nSent from Outlook for iOS',
+    glued: msg + 'abcdef0123 Get Outlook for Android',
+    'quoted reply below': msg + '\n\nOn Tue, Sam <sam@example.com> wrote:\n' + quote(msg),
+    'quoted reply above and text in front': 'Here you go.\n\nOn Tue, Sam wrote:\n> earlier text\n\n' + msg + '\nThanks',
+    'only quoted (forwarded)': 'Fwd:\n' + quote(msg) + '\nSent from my iPhone',
+  };
+  for (const [name, v] of Object.entries(variants)) {
+    const p = await core.parseChatMessage(v);
+    assert.strictEqual(p.block, block, name);
+    assert.strictEqual(p.commitment && p.commitment.commitment, c.commitment, name);
+    assert.strictEqual(core.extractBlock(v), block, name + ' (extractBlock)');
+  }
+  // A block that is itself cut short or altered is still refused as damaged, whatever follows it.
+  await assert.rejects(core.parseChatMessage(msg.slice(0, -3) + '\nSent from my iPhone'), /missing or changed/);
+  await assert.rejects(core.parseChatMessage(msg.replace(/(.)(\|chk=)/, (m, ch, rest) => (ch === 'A' ? 'B' : 'A') + rest) + '\n-- \nSam'), /missing or changed/);
+  // Two current messages, neither quoted, are still refused.
+  await assert.rejects(core.parseChatMessage(msg + '\nSent from my iPhone\n' + msg), /more than one message/);
+  // The core itself is unchanged: text after the block is refused there, and only the block moves a run on.
+  await assert.rejects(B.receive(block + 'SentfrommyiPhone'), (e) => e instanceof core.MatchError && e.code === 'malformed');
+  assert.deepStrictEqual([B.state, B.transcript.length], ['new', 0]);
+  const r2 = await B.receive((await core.parseChatMessage(variants.signature)).block);
+  assert.deepStrictEqual(B.transcript, [block, r2.outgoing]);
+  A._destroy();
+  B._destroy();
 });
 
 test('a full check through chat messages only gives Same and Different, with matching check codes', async () => {
@@ -303,5 +340,10 @@ test('the page shows the person a new check as a new check', () => {
   const ui = fs.readFileSync(path.join(ROOT, 'src/ui.js'), 'utf8');
   assert.match(ui, /`This is a new check: \$\{shown\(\)\}\.`/);
   assert.match(ui, /They want to try check \$\{shown\(\)\} again\. This is the last try\./);
-  assert.match(ui, /'You both started a check\. Only one of you should\.', 'Use their check instead'/);
+  // Both started: both pages settle it from the two invites alone (the lower run number is used), so
+  // exactly one side is offered to switch (client simulation F1).
+  assert.match(ui, /if \(m\.runId < must\(s\.runId\)\) \{\n\s+return pasteError\(BOTH_STARTED_SWITCH, 'Answer their check'/);
+  assert.match(ui, /return pasteError\(BOTH_STARTED_KEEP, 'Keep my check', clearPaste\);/);
+  assert.match(ui, /'You both started a check\. Use theirs: press the button to answer it with the buyer you already entered\.'/);
+  assert.match(ui, /'You both started a check\. Keep yours: they will answer your invite, so wait for their reply\.'/);
 });

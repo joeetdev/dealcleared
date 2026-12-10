@@ -767,17 +767,42 @@ async function decodeMessage(text) {
  * @returns {string}
  */
 function extractBlock(text) {
-  const t = String(text == null ? '' : text).replace(/\s+/g, '');
-  if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
-  const marker = PROTOCOL + '|v';
-  const at = t.indexOf(marker);
-  if (at === -1) {
+  const found = findBlock(text);
+  if (!found) {
+    if (!String(text == null ? '' : text).trim()) throw new MatchError('empty', 'Paste the block the other side sent you.');
     throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. Copy the whole block the other side sent: it starts with DEALCLEARED|v1|.');
   }
+  return found.block;
+}
+
+/** The shape of a whole block once whitespace is removed; it ends with exactly 8 hex characters. */
+const BLOCK_SHAPE = /^DEALCLEARED\|v[^|]*\|[^|]*\|run=[^|]*\|step=[^|]*\|[A-Za-z0-9_-]*\|chk=[0-9a-f]{8}/;
+
+/**
+ * Find the one block in text from a person, a chat app or a mail app, with all whitespace removed.
+ * Anything before it (a name, a time, "On Tuesday Sam wrote:") and anything after a complete block
+ * (a signature, "Sent from my iPhone", a quoted reply) is left out. Lines a mail app quotes (they
+ * start with ">") are an older message and are not read, unless nothing else holds a block.
+ * Throws "several" when more than one block is left. A block cut short is returned as it is, so that
+ * decodeMessage refuses it as damaged. Returns null when there is no block at all.
+ * @param {unknown} text
+ * @returns {{head: string, block: string}|null}
+ */
+function findBlock(text) {
+  const raw = String(text == null ? '' : text);
+  const strip = (/** @type {string} */ x) => x.replace(/\s+/g, '');
+  const marker = PROTOCOL + '|v';
+  const lines = raw.split(/\r?\n/);
+  let t = strip(lines.filter((l) => !/^\s*>/.test(l)).join('\n'));
+  if (!t.includes(marker)) t = strip(lines.map((l) => l.replace(/^\s*(?:>\s*)+/, '')).join('\n'));
+  const at = t.indexOf(marker);
+  if (at === -1) return null;
   if (t.indexOf(marker, at + 1) !== -1) {
     throw new MatchError('several', 'That contains more than one block. Paste only the newest block the other side sent.');
   }
-  return t.slice(at);
+  const rest = t.slice(at);
+  const whole = BLOCK_SHAPE.exec(rest);
+  return { head: t.slice(0, at), block: whole ? whole[0] : rest };
 }
 
 /* --------------------------------------------------- deal references */
@@ -885,13 +910,17 @@ function formatChatMessage({ block, commitmentLine = null, listFingerprint = nul
  *   commitment: {dealRef: string, commitment: string}|null, listFingerprint: string|null}>}
  */
 async function parseChatMessage(text) {
-  const t = String(text == null ? '' : text).replace(/\s+/g, '');
-  if (!t) throw new MatchError('empty', 'Paste the message they sent you.');
-  const at = t.indexOf(PROTOCOL + '|v');
-  if (at === -1) {
+  if (!String(text == null ? '' : text).trim()) throw new MatchError('empty', 'Paste the message they sent you.');
+  let found;
+  try {
+    found = findBlock(text);
+  } catch (e) {
+    throw new MatchError('several', 'That holds more than one message. Paste only their newest message.');
+  }
+  if (!found) {
     throw new MatchError('not-dealcleared', 'That is not a DealCleared message. Copy their whole message and paste it again.');
   }
-  const block = t.slice(at);
+  const { block, head } = found;
   let msg;
   try {
     msg = await decodeMessage(block);
@@ -901,7 +930,6 @@ async function parseChatMessage(text) {
     }
     throw new MatchError(e instanceof MatchError ? e.code : 'malformed', 'Part of the message is missing or changed. Copy their whole message again and paste it.');
   }
-  const head = t.slice(0, at);
   /** @type {{dealRef: string, commitment: string}|null} */
   let commitment = null;
   const cm = [...head.matchAll(/DEALCLEARED-COMMIT-V1\|[A-Z0-9_-]{1,64}\|[0-9a-fA-F]{64}(?![0-9a-f])/g)];

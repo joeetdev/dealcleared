@@ -19,7 +19,7 @@ const EXPECTED = {
   'theme.test.js': 5,
   'mcp.test.js': 10,
   'api.test.js': 2,
-  'flow.test.js': 11,
+  'flow.test.js': 12,
 };
 
 // If the event loop empties before the suite reports (for example, a test awaits a promise that
