@@ -41,6 +41,8 @@ const MAX_TEXT_FILE_BYTES = 16 * 1024;
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 /** No picture is drawn larger than this on a side to be read. */
 const MAX_READ_PIXELS = 3200;
+/** A camera view that has shown no picture for this long is attached again. */
+const SCAN_REATTACH_MS = 1500;
 /** The camera closes by itself after this long without a code. */
 const SCAN_TIMEOUT_MS = 120000;
 
@@ -842,7 +844,7 @@ function start(doc, win) {
 
   /* ---- the camera */
 
-  /** @type {{stream: MediaStream, video: HTMLVideoElement, timer: number, stopAt: number}|null} */
+  /** @type {{stream: MediaStream, video: HTMLVideoElement, timer: number, stopAt: number, attachedAt: number}|null} */
   let scan = null;
 
   function stopScan() {
@@ -889,7 +891,7 @@ function start(doc, win) {
     show($('scan-box'));
     $('in-scan').setAttribute('aria-expanded', 'true');
     $('in-scan').textContent = 'Stop the camera';
-    scan = { stream, video, timer: 0, stopAt: Date.now() + SCAN_TIMEOUT_MS };
+    scan = { stream, video, timer: 0, stopAt: Date.now() + SCAN_TIMEOUT_MS, attachedAt: Date.now() };
     try {
       await video.play();
     } catch (e) {
@@ -904,7 +906,17 @@ function start(doc, win) {
         stopScan();
         return toast('The camera was closed. Press "Scan a QR code" to try again.');
       }
-      if (video.readyState < 2) return;
+      if (video.readyState < 2 || !video.videoWidth) {
+        // No picture yet. Some browsers (seen in WebKit on Linux) now and then never start showing a
+        // camera that was attached the moment it opened; attaching it again does start it.
+        if (Date.now() - scan.attachedAt > SCAN_REATTACH_MS) {
+          scan.attachedAt = Date.now();
+          video.srcObject = null;
+          video.srcObject = stream;
+          video.play().catch(() => {});
+        }
+        return;
+      }
       reading = true;
       try {
         const side = Math.max(video.videoWidth, video.videoHeight, 1);

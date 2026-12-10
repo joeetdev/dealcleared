@@ -58,7 +58,8 @@ button.secondary:hover:not(:disabled), .button.secondary:hover { background: var
 button.link { background: transparent; border: 0; color: var(--muted); margin: 0; min-height: 40px; padding: 6px 10px; font-weight: 500; }
 button.link:hover:not(:disabled) { background: var(--tint); color: var(--ink); transform: none; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
-button.done { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-bg); }
+/* "Copied" keeps its own colours under the pointer: the hover rule above is the more specific one. */
+button.done, button.done:hover:not(:disabled) { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-bg); }
 .row { display: flex; flex-wrap: wrap; gap: 10px; }
 .row button { margin-top: 14px; }
 .center { text-align: center; justify-content: center; }
