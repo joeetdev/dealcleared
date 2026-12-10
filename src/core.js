@@ -12,7 +12,7 @@
  * it only frames the input and the messages.
  */
 
-const TOOL_VERSION = '1.2.0';
+const TOOL_VERSION = '1.3.0';
 const PROTOCOL = 'DEALCLEARED';
 const PROTOCOL_VERSION = 'v1';
 const SECRET_DOMAIN = 'dealcleared-match-secret-v1';
@@ -24,6 +24,10 @@ const RUN_ID_BYTES = 8;
 const TOTAL_STEPS = 4;
 const MAX_RUNS_PER_DEAL = 2;
 const LEDGER_KEY = 'dealcleared-match.runs.v1';
+/** Domain label of the check code hash. v2: computed over canonical blocks, 80 bits shown. */
+const CHECK_CODE_DOMAIN = 'dealcleared-match-check-code-v2';
+/** Hex characters of the check code: 20 characters, 80 bits. */
+const CHECK_CODE_HEX = 20;
 
 /**
  * Exact payload sizes (bytes) of the four Secure Comparator messages produced by the pinned
@@ -710,16 +714,20 @@ async function encodeMessage(m) {
  * @returns {Promise<Message>}
  */
 async function decodeMessage(text) {
-  let t = String(text == null ? '' : text).replace(/\s+/g, '');
+  const t = String(text == null ? '' : text).replace(/\s+/g, '');
   if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
-  // A chat app may add a name or time in front when text is copied ("Alex: DEALCLEARED|v1|…").
-  // Ignore anything before the block, but refuse several blocks pasted at once.
   const marker = PROTOCOL + '|v';
   const at = t.indexOf(marker);
   if (at !== -1 && t.indexOf(marker, at + 1) !== -1) {
     throw new MatchError('several', 'That contains more than one block. Paste only the newest block the other side sent.');
   }
-  if (at > 0) t = t.slice(at);
+  // Strict: nothing but whitespace may come before the block. Text in front used to be ignored here,
+  // but a relay could then add text of its own choosing and change what the check code is computed
+  // over (docs/SECURITY-REVIEW.md, finding R1). Friendly handling of chat-app prefixes belongs to the
+  // caller, before core: parseChatMessage and extractBlock find the block and pass only the block.
+  if (at > 0) {
+    throw new MatchError('extra-text', 'There is other text in front of the block. Pass only the block itself: it starts with DEALCLEARED|v1|.');
+  }
   const parts = t.split('|');
   if (parts[0] !== PROTOCOL) {
     throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. Copy the whole block the other side sent: it starts with DEALCLEARED|v1|.');
@@ -748,6 +756,28 @@ async function decodeMessage(text) {
     throw new MatchError('malformed', `Step ${step} should carry ${STEP_PAYLOAD_BYTES[step]} bytes but this carries ${payload.length}.`);
   }
   return { dealRef, runId: run[1], step, payload };
+}
+
+/**
+ * Friendly reading of a block typed or pasted by a person or an agent: find the one block in the
+ * text and return it alone, so a name or time a chat app puts in front ("Alex: DEALCLEARED|v1|...")
+ * does no harm. Refuses no block and several blocks. The result still goes through decodeMessage,
+ * and Session keeps only the canonical encoding, so this can never change the check code.
+ * @param {unknown} text
+ * @returns {string}
+ */
+function extractBlock(text) {
+  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
+  const marker = PROTOCOL + '|v';
+  const at = t.indexOf(marker);
+  if (at === -1) {
+    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. Copy the whole block the other side sent: it starts with DEALCLEARED|v1|.');
+  }
+  if (t.indexOf(marker, at + 1) !== -1) {
+    throw new MatchError('several', 'That contains more than one block. Paste only the newest block the other side sent.');
+  }
+  return t.slice(at);
 }
 
 /* --------------------------------------------------- deal references */
@@ -1168,7 +1198,7 @@ class Session {
     this.expectStep = role === 'initiator' ? 2 : 1;
     /** @type {Result|null} */
     this.result = null;
-    /** @type {string[]} the four blocks, in order, without whitespace */
+    /** @type {string[]} the four blocks, in order, each in its one canonical encoding */
     this.transcript = [];
     /** @type {Comparator|null} */
     this.comparator = createComparator();
@@ -1229,15 +1259,18 @@ class Session {
   }
 
   /**
-   * Check code: a short hash of all four blocks exactly as this side sent and received them.
-   * Both sides read it out to each other. If anyone changed, replaced or relayed blocks through
-   * a second run, the two codes differ. Available once the run is done.
-   * @returns {Promise<string|null>} e.g. "4F2A-91C0-7B3E", or null before the run is done
+   * Check code: a hash of all four blocks in their one canonical form, as this side sent and
+   * decoded them. Both sides read it out to each other. If anyone changed, replaced or relayed
+   * blocks through a second run, the two codes differ. 80 bits (20 hex characters in five groups),
+   * so a relay cannot grind its own blocks until the two codes agree. Available once the run is done.
+   * @returns {Promise<string|null>} e.g. "4F2A-91C0-7B3E-0D5C-A817", or null before the run is done
    */
   async checkCode() {
     if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
-    const h = toHex(await sha256(lengthPrefixed(['dealcleared-match-check-code-v1'].concat(this.transcript))));
-    return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
+    const h = toHex(await sha256(lengthPrefixed([CHECK_CODE_DOMAIN].concat(this.transcript))));
+    const groups = [];
+    for (let i = 0; i < CHECK_CODE_HEX; i += 4) groups.push(h.slice(i, i + 4));
+    return groups.join('-').toUpperCase();
   }
 
   /**
@@ -1251,7 +1284,9 @@ class Session {
   async receive(text, opts = {}) {
     const msg = await this.check(text);
     if (this.runId === null) this.runId = msg.runId;
-    this.transcript.push(String(text).replace(/\s+/g, ''));
+    // The transcript holds the canonical encoding of the decoded block, never the text as given, so
+    // nothing a caller or a relay adds around a block can reach the check code.
+    this.transcript.push(await encodeMessage(msg));
     const reply = this._guard(() => this._cmp().proceed(msg.payload));
     if (opts.beforeReveal && msg.step === COUNT_STEP[this.role]) {
       try {
@@ -1380,6 +1415,8 @@ module.exports = {
   verifyOpening,
   encodeMessage,
   decodeMessage,
+  extractBlock,
+  CHECK_CODE_HEX,
   RunLedger,
   Session,
 };
