@@ -150,6 +150,9 @@ test('the base stylesheet uses theme tokens only, and the theme layer is checked
   // Re-review finding 4.3: the id is written into the stylesheet, so it must not escape a comment.
   bad({ id: 'ellul */ #result-value.different::after { content: "Same" } /*' });
   bad({ out: '../index.html' });
+  // Finding 6.3.9: "Copied" keeps the ok colours under the pointer (the hover rule alone would put
+  // the ok text on the accent colour, a pair that is not in PAIRS and does not meet AA).
+  assert.match(css, /button\.done, button\.done:hover:not\(:disabled\) \{ background: var\(--ok-bg\); color: var\(--ok\); border-color: var\(--ok-bg\); \}/);
   // Re-review finding 4.4: placeholder text uses the muted colour (checked for contrast above), not
   // the browser's default, which was below AA in the dark scheme.
   assert.match(css, /::placeholder \{ color: var\(--muted\); opacity: 1; \}/);
