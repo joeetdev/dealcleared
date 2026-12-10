@@ -17,8 +17,8 @@ There are two release files. They are the same page with the same code; only the
 
 | File | Look | SHA-256 |
 |---|---|---|
-| `dealcleared-match.html` | DealCleared (neutral, the default) | `586e11a5e47b85d99150eb70626e27d2037c39e854047f95463d98af581544a1` |
-| `dealcleared-match-ellul.html` | A second theme | `3e74a329987bd78ec70866332f24b8cb1f252fad824fabbe2b7b4587fa3b204f` |
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `23e2d059c6adef7365fe1fe0d8a7be247e81f8eb12f51e0a789c39c6d1dec1a8` |
+| `dealcleared-match-ellul.html` | A second theme | `f1f14043b54777a4a5de3ff2215b03ae2eae0ffb2669753823fe9a2994739a6b` |
 
 Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
 
@@ -75,9 +75,10 @@ another check) is refused with one plain sentence, and nothing is lost.
 **The name of the check** is made by the page: three random words and two digits, such as
 `maple-river-cobalt-42`. Nobody types it. It travels inside the invite.
 
-**The result** is shown large, with a short **check code** such as `4F2A-91C0-7B3E`. Read your codes
-to each other. If the codes match and the results match, nobody changed or redirected the messages
-on the way. Everything technical (the sealed fingerprints, the step, the number of tries used, the
+**The result** is shown large, with a **check code** such as `4F2A-91C0-7B3E-0D5C-A817` (20
+characters in five groups). Read your codes to each other, ideally on a phone call. If the codes
+match and the results match, nobody changed the messages or ran a separate check with each of you
+on the way (unless they could also change what you hear when you read the codes, see below). Everything technical (the sealed fingerprints, the step, the number of tries used, the
 version and hashes) is under **Details**.
 
 **Try again.** If one of you made a typo, the person who started can press **Try again** once, after
@@ -175,9 +176,12 @@ DealCleared Match.
   make one side see Different, or even make both of you see Different when your entries are the
   same. They cannot make two different entries show as Same unless they already know or correctly
   guess one of the entries. **Read your check codes to each other**: any change to the messages, or a
-  go-between running separate checks with each of you, gives different codes. If the codes or the
-  results differ, treat the check as failed. Comparing codes on a phone call is stronger than in
-  the same chat.
+  go-between running separate checks with each of you, gives different codes. The code is 80 bits,
+  so a go-between cannot try its way to two matching codes in the time a check takes (see
+  `SECURITY.md`). This holds only if the go-between cannot also change the codes as you read them
+  out: if the same person carries the codes, they can read each of you the code you expect. Compare
+  codes over a channel they do not control, such as a phone call; doing it in the same chat proves
+  much less. If the codes or the results differ, treat the check as failed.
 - **Only the domain is compared.** `example.com/shop-a` and `example.com/shop-b` both count as
   `example.com`. If buyers might share a website or platform domain (a marketplace, a social
   network, a webmail provider), a domain check cannot tell them apart. The page shows what it
@@ -197,7 +201,7 @@ support, which every current mainstream browser has. What has actually been test
 
 - **Automated, for this version, in three engines:** Chromium 158 (the engine of Chrome and Edge),
   Firefox 155 and WebKit 26.6 (the engine of Safari, in its Linux build). The end-to-end test
-  (`test/browser/e2e.js`) passes 30 of 30 in each, 90 in all. It plays whole checks through the real
+  (`test/browser/e2e.js`) passes 32 of 32 in each, 96 in all. It plays whole checks through the real
   release files as two people. Every way of sending and receiving is played as a whole check twice:
   in a desktop window 1280px wide with a mouse, and in a phone window 390px wide with touch.
 - **Where an engine's test build cannot do what Chromium's can, the test says so in the test's own
@@ -207,6 +211,12 @@ support, which every current mainstream browser has. What has actually been test
     the camera opens, frames arrive, nothing is read, Stop closes it, and the invite is then read
     from a photo. In WebKit the refusal is tested first (camera not allowed: one plain sentence, no
     camera view).
+  - **The camera on the hosted page.** `dealcleared.com/match` is served with a
+    `Permissions-Policy` header that switches the camera off (`camera=()`), so in Chrome and Edge
+    "Scan a QR code" says plainly that this copy of the page cannot use the camera and points to
+    "QR code from a photo". The downloaded file is not affected. The test serves the page with that
+    header: Chromium refuses as described and opens the camera under `camera=(self)`; Firefox and
+    this WebKit build do not apply the header and open the camera either way.
   - **Offline in WebKit.** The test tool's offline switch also breaks every read of a file or
     picture in WebKit, which a browser that is merely offline does not do. So there the QR code drawn
     offline is read by an independent decoder and its link is pasted; the page reading a picture back
@@ -275,7 +285,7 @@ You do not need to take our word for any of this.
    node test/run.js
    ```
 
-   It should end with `ALL 113 TESTS PASSED`. The runner checks that each test file ran the expected
+   It should end with `ALL 118 TESTS PASSED`. The runner checks that each test file ran the expected
    number of tests, not just that nothing crashed. The tests cover:
    - same entries give Same, different give Different, across spelling variants;
    - different check names never match;
@@ -283,7 +293,10 @@ You do not need to take our word for any of this.
    - damaged, altered, reordered, replayed or foreign blocks are rejected. Altering one bit in any
      byte of any block never makes different entries show as Same, and always changes the check
      codes when both sides finish;
-   - a go-between running two separate checks is exposed by the check codes;
+   - a go-between running two separate checks is exposed by the check codes, including one that
+     adds text of its choosing to the messages it passes on: the core refuses text in front of a
+     block, and the check code is computed only over each block's one canonical form, in the core,
+     on the page, over the transport interface and through the MCP server;
    - the run limit;
    - generated names, messages, share links (packed, read back strictly, cut and altered ones
      refused) and QR codes (decoded by an independent decoder);
@@ -293,7 +306,9 @@ You do not need to take our word for any of this.
      other theme's brand, and every colour pair meets WCAG AA;
    - international names show both forms, and invalid punycode is refused;
    - the local MCP server: two real server processes complete Same and Different matches, and the
-     run limit, proof files and refusals work;
+     run limit, proof files and refusals work; it also completes checks with the page's messages,
+     each way round, with matching check codes (in Node, and in the browser test with the real
+     page);
    - `docs/API.md` matches the code, and its example runs;
    - no network use: our code contains no network calls, the vendored QR reader contains none, the
      pages' security policy blocks them, and the script from each release file is run (its core,
@@ -330,7 +345,8 @@ You do not need to take our word for any of this.
 - **Deal reference:** generated by the page, three words from a built-in list of 256 and two digits
   (about 1.7 billion names), from `crypto.getRandomValues` with rejection sampling for the digits.
 - **Messages:** one per step: a plain sentence for the person, then (steps 1 and 2) the sender's
-  sealed fingerprint, then the block. Whitespace and anything a chat app puts in front are ignored.
+  sealed fingerprint, then the block. When reading a message, the page and the MCP server ignore
+  whitespace and anything a chat app puts in front, and pass only the block to the core.
   Both fingerprints have therefore been exchanged before either side can learn the result.
 - **Share links:** `https://dealcleared.com/match#m=<base64url>`, the message packed as bytes
   (format, step and flags, run id, reference, payload, fingerprint). Read strictly, then parsed by
@@ -338,10 +354,13 @@ You do not need to take our word for any of this.
 - **Blocks:** `DEALCLEARED|v1|<deal>|run=<16 hex>|step=<n>/4|<base64url>|chk=<8 hex>`. `chk` is a
   truncated SHA-256 that catches copy-paste damage. It is not a security feature: Secure Comparator
   protects the content. The run number is chosen by the side that starts and binds the four blocks
-  together. Whitespace is ignored, so line-wrapping in chat is harmless.
-- **Check code:** the first 12 hex characters of
-  `SHA-256(LP("dealcleared-match-check-code-v1") ‖ LP(block 1) ‖ … ‖ LP(block 4))`, over the blocks
-  as sent and received (whitespace removed).
+  together. Whitespace is ignored, so line-wrapping in chat is harmless. Any other text in front of
+  the block is refused by the core (`decodeMessage`).
+- **Check code:** the first 20 hex characters (80 bits) of
+  `SHA-256(LP("dealcleared-match-check-code-v2") ‖ LP(block 1) ‖ … ‖ LP(block 4))`, shown in five
+  groups of four. Each block is taken in its one canonical form: the core re-encodes the block it
+  decoded, so nothing a caller or a relay adds around a block can reach the hash. (Version 1.2.0 and
+  earlier used 48 bits over the text as received; see `docs/SECURITY-REVIEW.md` section 7.)
 - **Run counting:** a run counts at the last block a side receives before it can learn or reveal
   the result: block 2 for the side that starts, block 3 for the other side, and only after Secure
   Comparator has accepted that block. A mistaken paste, an unanswered start, or a stale or replayed
@@ -358,10 +377,10 @@ their findings were closed.
 
 [`packages/mcp-local`](packages/mcp-local) is a small MCP server that runs on your own machine and
 lets an AI assistant run a match for you, using the same core code. Your entry stays on your
-machine, but it is visible to your own AI assistant. Read its README before using it. It works with
-blocks and fingerprints as separate pieces of text, where the page puts them in one message; see its
-README for checking against someone who uses the page. The public `dealcleared.com/mcp` never runs a
-match.
+machine, but it is visible to your own AI assistant. Read its README before using it. It takes
+the page's whole messages and gives back a message the page can take (`send_this_message`), so a
+check between the page and the MCP server works and is tested, each way round. The public
+`dealcleared.com/mcp` never runs a match.
 
 ## Extension point
 

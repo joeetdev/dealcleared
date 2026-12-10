@@ -149,7 +149,7 @@ on the page, in Chromium (1280px and 390px), Firefox and WebKit, with both theme
 | 5.3.7 | Reloading the page (common on phones) silently lost a check. | Major | The browser warns before leaving mid-check, and the page says to keep it open. |
 | 5.3.8 | "Out of order: expected step 4, but this is step 2" was jargon. | Major | It now reads "This is an older block that you have already used. Paste the newest block…: it says step 4 of 4." Test: `protocol.test.js`. |
 | 5.3.9 | Different deal references were named, with no fix offered. | Major | The page says how to agree one. |
-| 5.3.10 | A block or fingerprint copied with a chat-app prefix ("Alex: …") was refused. | Major | Text before the block or fingerprint is ignored. Several blocks pasted at once are refused. Test: `protocol.test.js`. |
+| 5.3.10 | A block or fingerprint copied with a chat-app prefix ("Alex: …") was refused. | Major | Text before the block or fingerprint is ignored. Several blocks pasted at once are refused. Test: `protocol.test.js`. (Changed in 1.3.0, finding 7.1: the page and the MCP server still ignore such text, but they strip it before the core, and the core itself now refuses it.) |
 | 5.3.11 | The check-code step was vague ("read", "relayed"). | Major | It now reads: "If both codes and both results match, the result is genuine. If not, … treat the check as failed." |
 | 5.3.12 | Fingerprint errors used "DEAL-001" and "64 characters", even for an empty box. | Minor | An empty box gets its own message. The other messages no longer cite an example reference. |
 | 5.3.13 | The placeholder "DEAL-001" looked pre-filled. | Minor | Placeholders now describe what to type. |
@@ -230,6 +230,7 @@ are to be judged against this version by a session that did not build it.
 - **The local MCP server against the page.** The MCP tools still take the fingerprint and the block
   as separate text; the page now sends and expects them in one message. Each side's text contains
   what the other needs, but a check between the page and the MCP server is not tested.
+  (Closed in 1.3.0: section 7, finding 7.4.)
 - **The hosted copy** (section 5.2) is still to be checked once it serves this version.
 
 ### 6.5 Firefox and WebKit for this version (10 December 2026)
@@ -259,3 +260,19 @@ engine now has a branch that says in the test's name what it exercises:
 Not exercised: a code read from camera frames outside Chromium; a picture read back offline in
 WebKit; the clipboard read back after Copy outside Chromium; Safari itself (WebKit here is the
 Linux build), and any physical device.
+
+## 7. Red team of 1.2.0, and the fix round (1.3.0)
+
+An independent red team, which built none of it, attacked 1.2.0 against `docs/ACCEPTANCE.md` as a
+hostile counterparty, a hostile relay and a curious third party. Its findings, verified here before
+they were fixed:
+
+| # | Finding | Severity | Fix | Test |
+|---|---|---|---|---|
+| 7.1 | **A relay running two sessions could forge matching check codes** on the transport and MCP paths (acceptance B5). `Session.receive` put the text it was given (only whitespace removed) into the transcript the check code is hashed over, and `decodeMessage` ignored any text before `DEALCLEARED\|`. The code was 48 bits. A relay could put text of its choosing in front of each block it passed on and vary it until both sides' codes agreed: a birthday search of about 2^24 hashes per side, reported by the red team as 32 seconds on one core. The page was not exposed (it passes only the parsed block), but `runOverTransport` passed the received text and the MCP server passed the assistant's `block` argument unchanged. | High | Fixed in the core, for every caller: `Session.receive` stores `encodeMessage(decodeMessage(text))`, the one canonical form of the block, so text around a block can never reach the check code; `decodeMessage` now refuses any text but whitespace in front of a block (`extra-text`). The friendly reading of chat prefixes and whole page messages moved in front of the core (`parseChatMessage` on the page, the new `extractBlock` in the MCP server). The check code is now 80 bits (20 hex characters in five groups, label `dealcleared-match-check-code-v2`); `SECURITY.md` protection 5 gives the reasoning. | `protocol.test.js`: "the check code is computed over canonical blocks only", "a two-session relay that adds text of its choosing … still shows mismatched codes", "transport path: junk in front is refused by the core"; `mcp.test.js`: "text in front of a block cannot change the code, and a two-session relay is exposed" (four real server processes, the relay's two sessions both say Same, the codes differ). Removing the core fix and the MCP server's extraction fails these tests. |
+| 7.2 | The README and SECURITY stated the relay guarantee without condition and did not give the size of the check code (acceptance E1). | Low | Both now give the size (80 bits) and the condition: the codes must be compared over a channel the relay does not control, because a relay that carries the codes can read each side the code it expects. | Wording; the size is checked by `protocol.test.js` (`CHECK_CODE_HEX` is 20, the code has five groups) and in every browser check. |
+| 7.3 | On the hosted page, "Scan a QR code" could not work in Chrome and Edge: `dealcleared.com/match` is served with `Permissions-Policy: camera=()`, so the browser refuses the camera at once without asking, and the page then said "The camera was not allowed. Allow it, …", advice the person cannot follow. Firefox and this WebKit build do not apply that header. | Medium | The page asks the browser first whether the page may use the camera at all (`document.permissionsPolicy` or `featurePolicy`, where the browser has it) and, if not, says "This copy of the page cannot use the camera. Use "QR code from a photo" instead: a photo or screenshot of their code works." Every other refusal now names the photo route first, and no message tells the person to allow something they cannot. The header itself belongs to the site, not to this repository; the change asked for is `camera=(self)` on the `/match` response only. | Browser test "the hosted page and the camera", in every engine: the page served at `https://dealcleared.com/match` with each header. |
+| 7.4 | A check between the page and the MCP server had never been run. Run now, it would not have worked properly: the page's message carries its sentence and fingerprint in front of the block, the MCP server handed all of it to the core, and the old core hashed that text into the code, so even an honest check gave different codes. | Medium | The MCP server reads whole page messages (recording the page's fingerprint, refusing a different list) and returns `send_this_message`, a whole message the page takes. `their_commitment` may be left out where the page's message carries it; a step that needs a fingerprint is refused without one. | `mcp.test.js`: "interoperates with the page", both ways round, Same and Different, matching codes; browser test "the page and the local MCP server complete a check together", in every engine, with the real page. |
+
+Everything else in sections 3 and 6.4 still stands. Test counts after the fix round: `npm test` 118
+of 118; the browser test 32 of 32 in each of Chromium, Firefox and WebKit, 96 in all.

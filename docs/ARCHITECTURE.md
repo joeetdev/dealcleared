@@ -52,8 +52,11 @@ same files.
    therefore costs nothing; if recording fails, the run fails closed with no result.
 5. **Result.** After the last message, the comparator says equal or not: **Same** or
    **Different**. Any error from the comparator fails the run closed, never Same. Both sides then
-   show a *check code*, a hash of the four blocks as each side sent and received them. Reading the
-   codes to each other exposes tampering and two-session relays.
+   show a *check code*, 80 bits of a hash of the four blocks in their canonical form. `Session`
+   re-encodes every block it decodes and keeps only that, and `decodeMessage` refuses text in front
+   of a block, so nothing a caller or a relay adds around a block reaches the code. Reading the codes
+   to each other (over a channel the relay does not control) exposes tampering and two-session
+   relays.
 
 ## The page: one message at a time
 
@@ -149,7 +152,12 @@ MCP methods it needs (`initialize`, `ping`, `tools/list`, `tools/call`), handled
 `lib/match.js` keeps per-deal state in memory, runs `runOverTransport()` with a `ToolTransport`,
 writes openings to `0600` files, and keeps the run counter in a JSON file via a
 `localStorage`-compatible `FileStorage`. It never opens a network connection; a test runs two real
-server processes against each other with every networking API trapped.
+server processes against each other with every networking API trapped. It reads what the assistant
+passes as the other side's block the way the page reads a paste: a bare block, a block with a chat
+prefix (`extractBlock`), or a whole page message (`parseChatMessage`, whose fingerprint it records),
+and passes only the block to the core. Each reply comes as `send_this_block` and as
+`send_this_message`, a whole message the page can take, so the page and the server can check with
+each other (tested in Node and in the browser test).
 
 ## Tests
 

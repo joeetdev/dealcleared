@@ -47,7 +47,7 @@ In real use the two sessions are on two machines, and the blocks travel through 
 
 | Export | Value |
 |---|---|
-| `TOOL_VERSION` | Version of the page and core, e.g. `"1.2.0"`. Equals `package.json` `version`. |
+| `TOOL_VERSION` | Version of the page and core, e.g. `"1.3.0"`. Equals `package.json` `version`. |
 | `PROTOCOL`, `PROTOCOL_VERSION` | `"DEALCLEARED"`, `"v1"`: the first two fields of every block. |
 | `NONCE_BYTES` | `32`: size of a fingerprint nonce. |
 | `TOTAL_STEPS` | `4`: blocks per run. |
@@ -109,8 +109,15 @@ In real use the two sessions are on two machines, and the blocks travel through 
 ### Blocks
 
 - `encodeMessage({dealRef, runId, step, payload})`: `Promise<string>`, one block.
-- `decodeMessage(text)`: `Promise<{dealRef, runId, step, payload}>`; whitespace is ignored; throws
-  `MatchError` for anything malformed, damaged or wrongly sized.
+- `decodeMessage(text)`: `Promise<{dealRef, runId, step, payload}>`; whitespace is ignored; any
+  other text in front of the block is refused (`MatchError` code `extra-text`); throws `MatchError`
+  for anything malformed, damaged or wrongly sized. A decoded block re-encodes to exactly one text.
+- `extractBlock(text)`: the friendly reading for text from a person or an agent: finds the one
+  block (ignoring whitespace and anything in front, such as a chat app's name and time) and returns
+  it alone. Throws `not-dealcleared` when there is none and `several` when there are more. Its
+  result still goes through `decodeMessage`, and `Session` keeps only the canonical form, so it
+  cannot change the check code.
+- `CHECK_CODE_HEX`: `20`, the hex characters (80 bits) shown in a check code.
 
 ### Chat messages
 
@@ -151,8 +158,8 @@ In real use the two sessions are on two machines, and the blocks travel through 
 | `start()` | Initiator only: `Promise<string>`, block 1. |
 | `check(text)` | Fully validates an incoming block against this run without touching the comparator. |
 | `receive(text, {beforeReveal})` | `Promise<{outgoing, result}>`: the reply block (or `null`) and, at the end, `'same'` or `'different'`. The optional `beforeReveal` is awaited once, at `COUNT_STEP[role]`, after Secure Comparator accepted the block and before anything depending on the result is released; if it throws, the run fails closed. |
-| `checkCode()` | `Promise<string|null>`: `"XXXX-XXXX-XXXX"` once done. |
-| `role`, `dealRef`, `runId`, `state`, `expectStep`, `result`, `transcript` | Read-only state. `state` is `new`, `waiting`, `done` or `failed`. |
+| `checkCode()` | `Promise<string|null>`: `"XXXX-XXXX-XXXX-XXXX-XXXX"` (80 bits) once done: the first 20 hex characters of `SHA-256(LP("dealcleared-match-check-code-v2") ‖ LP(block 1) ‖ … ‖ LP(block 4))`, each block in its canonical encoding. |
+| `role`, `dealRef`, `runId`, `state`, `expectStep`, `result`, `transcript` | Read-only state. `state` is `new`, `waiting`, `done` or `failed`. `transcript` holds the blocks in their canonical encoding (`receive` re-encodes what it decoded), never the text it was given. |
 | `_destroy()` | Wipes the comparator. Called automatically when a run ends; call it to abandon a run. |
 
 ## `src/themis.js`

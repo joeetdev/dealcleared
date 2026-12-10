@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R/aoAEobsikgMEdpwA5VCTI+bYZKaC3wckbbDcDIcM4=' 'wasm-unsafe-eval'; style-src 'sha256-Afkod7P6mi2Xm/xLSuOva6qgJVvSko5gj/u34MsM90g='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DGL/3XF/Ks0rr74RDuBfOlSxQclT9cokwlnb1snp7+o=' 'wasm-unsafe-eval'; style-src 'sha256-lzPCs01xwAP4YVbcz0t4lolWtPFq3TXa0u1cxtTd/bo='; img-src 'none'; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="DealCleared Match: find out if you and another party share a buyer, without revealing it. Runs offline in your browser.">
@@ -116,7 +116,7 @@ code { background: var(--code-bg); color: var(--text); padding: 1px 6px; border-
 .result.different { color: var(--bad); background: var(--bad-bg); }
 .codebox { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); text-align: center; }
 .codebox p { margin: 0; }
-.code strong { display: inline-block; margin: 8px 0 2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.7rem; letter-spacing: 0.08em; color: var(--ink); white-space: nowrap; }
+.code strong { display: inline-block; margin: 8px 0 2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: min(1.7rem, 5.2vw); letter-spacing: 0.04em; color: var(--ink); white-space: nowrap; }
 .ok-text { color: var(--accent-ink); font-weight: 700; margin-top: 10px !important; }
 details summary { cursor: pointer; font-weight: 600; color: var(--ink); min-height: 32px; }
 .details-body { font-size: 0.95rem; }
@@ -289,7 +289,7 @@ footer { margin-top: 28px; }
     <p><strong>Messages.</strong> A check is four messages, two each way. The page reads the step from each message, so you never choose which one you are pasting. The first two also carry each side's sealed fingerprint (a code that proves later what you entered, without showing it). The check name is random and bound into every message.</p>
     <p><strong>Sharing.</strong> Copy, Share, Email, link, QR code and file all hand the same message to an app you choose. The page sends nothing itself. A link carries the message after a "#", which browsers never send to a server; the page reads it and takes it out of the address bar at once. No message ever holds the buyer.</p>
     <p><strong>Camera.</strong> "Scan a QR code" uses the camera only while it is open, reads the picture on this device, and keeps none of it. A photo you choose is read the same way.</p>
-    <p><strong>Check code.</strong> A short code made from all four messages. If you both see the same code, nobody changed or intercepted the messages.</p>
+    <p><strong>Check code.</strong> A code made from all four messages. If you both see the same code, nobody changed or intercepted the messages. Compare it on a phone call or another way the person passing the messages cannot change.</p>
     <p><strong>Limits.</strong> Anyone can start a new check, and each check needs the other person live, so guesses cannot be tested alone. A new check always arrives as a new invite. Each check can run once, plus one try again. This browser keeps count (never your entry).</p>
     <dl class="facts">
       <dt>Check</dt><dd id="d-ref">none yet</dd>
@@ -297,7 +297,7 @@ footer { margin-top: 28px; }
       <dt>Tries used</dt><dd id="d-runs">none yet</dd>
       <dt>Your fingerprint</dt><dd><code id="my-commit">none yet</code></dd>
       <dt>Their fingerprint</dt><dd><code id="their-commit">none yet</code></dd>
-      <dt>Version</dt><dd>DealCleared Match 1.2.0, Themis Secure Comparator (wasm-themis 0.15.0, Apache-2.0, Cossack Labs), QR reader jsQR 1.4.0 (Apache-2.0)</dd>
+      <dt>Version</dt><dd>DealCleared Match 1.3.0, Themis Secure Comparator (wasm-themis 0.15.0, Apache-2.0, Cossack Labs), QR reader jsQR 1.4.0 (Apache-2.0)</dd>
       <dt>WebAssembly SHA-256</dt><dd><code>74b8879f39f07bf84924b5307adf40f054dcfa8ed0679ab37da038a3a00d1988</code></dd>
     </dl>
     <div class="row">
@@ -23460,7 +23460,7 @@ defs["src/core.js"] = function (module, exports, require) {
  * it only frames the input and the messages.
  */
 
-const TOOL_VERSION = '1.2.0';
+const TOOL_VERSION = '1.3.0';
 const PROTOCOL = 'DEALCLEARED';
 const PROTOCOL_VERSION = 'v1';
 const SECRET_DOMAIN = 'dealcleared-match-secret-v1';
@@ -23472,6 +23472,10 @@ const RUN_ID_BYTES = 8;
 const TOTAL_STEPS = 4;
 const MAX_RUNS_PER_DEAL = 2;
 const LEDGER_KEY = 'dealcleared-match.runs.v1';
+/** Domain label of the check code hash. v2: computed over canonical blocks, 80 bits shown. */
+const CHECK_CODE_DOMAIN = 'dealcleared-match-check-code-v2';
+/** Hex characters of the check code: 20 characters, 80 bits. */
+const CHECK_CODE_HEX = 20;
 
 /**
  * Exact payload sizes (bytes) of the four Secure Comparator messages produced by the pinned
@@ -24158,16 +24162,20 @@ async function encodeMessage(m) {
  * @returns {Promise<Message>}
  */
 async function decodeMessage(text) {
-  let t = String(text == null ? '' : text).replace(/\s+/g, '');
+  const t = String(text == null ? '' : text).replace(/\s+/g, '');
   if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
-  // A chat app may add a name or time in front when text is copied ("Alex: DEALCLEARED|v1|…").
-  // Ignore anything before the block, but refuse several blocks pasted at once.
   const marker = PROTOCOL + '|v';
   const at = t.indexOf(marker);
   if (at !== -1 && t.indexOf(marker, at + 1) !== -1) {
     throw new MatchError('several', 'That contains more than one block. Paste only the newest block the other side sent.');
   }
-  if (at > 0) t = t.slice(at);
+  // Strict: nothing but whitespace may come before the block. Text in front used to be ignored here,
+  // but a relay could then add text of its own choosing and change what the check code is computed
+  // over (docs/SECURITY-REVIEW.md, finding R1). Friendly handling of chat-app prefixes belongs to the
+  // caller, before core: parseChatMessage and extractBlock find the block and pass only the block.
+  if (at > 0) {
+    throw new MatchError('extra-text', 'There is other text in front of the block. Pass only the block itself: it starts with DEALCLEARED|v1|.');
+  }
   const parts = t.split('|');
   if (parts[0] !== PROTOCOL) {
     throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. Copy the whole block the other side sent: it starts with DEALCLEARED|v1|.');
@@ -24196,6 +24204,28 @@ async function decodeMessage(text) {
     throw new MatchError('malformed', `Step ${step} should carry ${STEP_PAYLOAD_BYTES[step]} bytes but this carries ${payload.length}.`);
   }
   return { dealRef, runId: run[1], step, payload };
+}
+
+/**
+ * Friendly reading of a block typed or pasted by a person or an agent: find the one block in the
+ * text and return it alone, so a name or time a chat app puts in front ("Alex: DEALCLEARED|v1|...")
+ * does no harm. Refuses no block and several blocks. The result still goes through decodeMessage,
+ * and Session keeps only the canonical encoding, so this can never change the check code.
+ * @param {unknown} text
+ * @returns {string}
+ */
+function extractBlock(text) {
+  const t = String(text == null ? '' : text).replace(/\s+/g, '');
+  if (!t) throw new MatchError('empty', 'Paste the block the other side sent you.');
+  const marker = PROTOCOL + '|v';
+  const at = t.indexOf(marker);
+  if (at === -1) {
+    throw new MatchError('not-dealcleared', 'That is not a DealCleared Match block. Copy the whole block the other side sent: it starts with DEALCLEARED|v1|.');
+  }
+  if (t.indexOf(marker, at + 1) !== -1) {
+    throw new MatchError('several', 'That contains more than one block. Paste only the newest block the other side sent.');
+  }
+  return t.slice(at);
 }
 
 /* --------------------------------------------------- deal references */
@@ -24616,7 +24646,7 @@ class Session {
     this.expectStep = role === 'initiator' ? 2 : 1;
     /** @type {Result|null} */
     this.result = null;
-    /** @type {string[]} the four blocks, in order, without whitespace */
+    /** @type {string[]} the four blocks, in order, each in its one canonical encoding */
     this.transcript = [];
     /** @type {Comparator|null} */
     this.comparator = createComparator();
@@ -24677,15 +24707,18 @@ class Session {
   }
 
   /**
-   * Check code: a short hash of all four blocks exactly as this side sent and received them.
-   * Both sides read it out to each other. If anyone changed, replaced or relayed blocks through
-   * a second run, the two codes differ. Available once the run is done.
-   * @returns {Promise<string|null>} e.g. "4F2A-91C0-7B3E", or null before the run is done
+   * Check code: a hash of all four blocks in their one canonical form, as this side sent and
+   * decoded them. Both sides read it out to each other. If anyone changed, replaced or relayed
+   * blocks through a second run, the two codes differ. 80 bits (20 hex characters in five groups),
+   * so a relay cannot grind its own blocks until the two codes agree. Available once the run is done.
+   * @returns {Promise<string|null>} e.g. "4F2A-91C0-7B3E-0D5C-A817", or null before the run is done
    */
   async checkCode() {
     if (this.state !== 'done' || this.transcript.length !== TOTAL_STEPS) return null;
-    const h = toHex(await sha256(lengthPrefixed(['dealcleared-match-check-code-v1'].concat(this.transcript))));
-    return (h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)).toUpperCase();
+    const h = toHex(await sha256(lengthPrefixed([CHECK_CODE_DOMAIN].concat(this.transcript))));
+    const groups = [];
+    for (let i = 0; i < CHECK_CODE_HEX; i += 4) groups.push(h.slice(i, i + 4));
+    return groups.join('-').toUpperCase();
   }
 
   /**
@@ -24699,7 +24732,9 @@ class Session {
   async receive(text, opts = {}) {
     const msg = await this.check(text);
     if (this.runId === null) this.runId = msg.runId;
-    this.transcript.push(String(text).replace(/\s+/g, ''));
+    // The transcript holds the canonical encoding of the decoded block, never the text as given, so
+    // nothing a caller or a relay adds around a block can reach the check code.
+    this.transcript.push(await encodeMessage(msg));
     const reply = this._guard(() => this._cmp().proceed(msg.payload));
     if (opts.beforeReveal && msg.step === COUNT_STEP[this.role]) {
       try {
@@ -24828,6 +24863,8 @@ module.exports = {
   verifyOpening,
   encodeMessage,
   decodeMessage,
+  extractBlock,
+  CHECK_CODE_HEX,
   RunLedger,
   Session,
 };
@@ -26226,22 +26263,28 @@ function start(doc, win) {
     $('in-scan').textContent = 'Scan a QR code';
   }
 
+  const CAMERA_OFF_HERE = 'This copy of the page cannot use the camera. Use "QR code from a photo" instead: a photo or screenshot of their code works.';
+  const CAMERA_REFUSED = 'The camera was not allowed here. Use "QR code from a photo" instead, or allow the camera for this page in your browser and try again.';
+  const CAMERA_UNAVAILABLE = 'No camera could be opened here. Use "QR code from a photo" instead: a photo or screenshot of their code works.';
   async function startScan() {
     if (scan) return stopScan();
     const media = win.navigator.mediaDevices;
     if (!media || typeof media.getUserMedia !== 'function') {
-      return toast('This browser cannot open the camera here. Use "QR code from a photo" instead.');
+      return toast(CAMERA_UNAVAILABLE);
+    }
+    // A site can switch the camera off for a page with its Permissions-Policy header. The browser then
+    // refuses at once, with no question to the person, so "allow it" would be wrong advice. Where the
+    // browser can say so in advance (Chromium), say it plainly and point to the photo route.
+    const policy = /** @type {any} */ (doc).permissionsPolicy || /** @type {any} */ (doc).featurePolicy;
+    if (policy && typeof policy.allowsFeature === 'function' && !policy.allowsFeature('camera')) {
+      return toast(CAMERA_OFF_HERE);
     }
     /** @type {MediaStream} */
     let stream;
     try {
       stream = await media.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
     } catch (e) {
-      return toast(
-        e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')
-          ? 'The camera was not allowed. Allow it, or use "QR code from a photo" instead.'
-          : 'No camera could be opened. Use "QR code from a photo" instead.'
-      );
+      return toast(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? CAMERA_REFUSED : CAMERA_UNAVAILABLE);
     }
     if (!open('view-paste') || scan) {
       for (const t of stream.getTracks()) t.stop();
