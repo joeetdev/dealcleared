@@ -53,8 +53,8 @@ and without any server.
    Comparator message, which costs elliptic-curve work), and look for a pair of sessions whose codes
    agree. If it could vary both codes freely, that search is a birthday search: about 2^(n/2) tries
    per side for an n-bit code. The old 48-bit code over the text as received allowed exactly that,
-   by adding text in front of the blocks (2^24 hashes per side, about 32 seconds on one core; section
-   7 of `docs/SECURITY-REVIEW.md`). With canonical blocks, the honest side's last message fixes one
+   by adding text in front of the blocks (2^24 hashes per side, reported by the red team as about 32
+   seconds on one core; section 7 of `docs/SECURITY-REVIEW.md`). With canonical blocks, the honest side's last message fixes one
    code, so the go-between must hit an 80-bit target with the other: about 2^80 tries, and even a
    birthday search would need 2^40 Secure Comparator runs per side, all within the minutes a check
    is open. 20 hex characters in five groups is still short enough to read aloud. The test suite flips one bit in each byte of every block (896
