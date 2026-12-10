@@ -167,8 +167,8 @@ and without any server.
   from Secure Comparator's own proofs plus the check code compared by the two people.
 - The trap-based no-network test runs each released script's core and Themis parts in a Node `vm`
   sandbox. The user interface is exercised by the browser test, which also checks for zero requests
-  and zero policy violations on every route. For this version it was run in Chromium only; Firefox
-  and WebKit were not installed where it was built (see the README's Browsers section).
+  and zero policy violations on every route. For this version it was run in Chromium, Firefox and
+  WebKit (see the README's Browsers section for what each engine's test build can and cannot show).
 - Normalisation of international domain names uses the browser's standard URL parser (UTS #46) for
   the punycode conversion, and a small RFC 3492 decoder (`punycodeDecodeLabel` in `src/core.js`)
   only to show the Unicode form and to refuse invalid `xn--` labels. Both sides should use a current

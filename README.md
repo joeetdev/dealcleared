@@ -17,8 +17,8 @@ There are two release files. They are the same page with the same code; only the
 
 | File | Look | SHA-256 |
 |---|---|---|
-| `dealcleared-match.html` | DealCleared (neutral, the default) | `65a3c7684744ab5b7869e961526142203c118f390c7aacd3abce0d5faebb2c31` |
-| `dealcleared-match-ellul.html` | A second theme | `ef2a9944269d2c7fb0285bb02f2f2b4d9a4fbdd068e8c46f396460027c2e5015` |
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `a4d286a3cbfdd1c8fce7df9b6f11ef0a4c515a5a46b29112c3cd0422963699c3` |
+| `dealcleared-match-ellul.html` | A second theme | `f41b25559a6e38f67bdc708a151832814f971d3ef69888fb44ac63e31a3bd2e8` |
 
 Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
 
@@ -195,16 +195,29 @@ DealCleared Match.
 The page needs a browser with WebAssembly, Web Crypto (`crypto.subtle`) and Content-Security-Policy
 support, which every current mainstream browser has. What has actually been tested:
 
-- **Automated, for this version, in Chromium 158** (the engine of Chrome and Edge): the end-to-end
-  test (`test/browser/e2e.js`) passes 30 of 30. It plays whole checks through the real release files
-  as two people. Every way of sending and receiving is played as a whole check twice: in a desktop
-  window 1280px wide with a mouse, and in a phone window 390px wide with touch.
-- **Firefox and WebKit (the engine of Safari): not run for this version.** The test is written for
-  all three engines and requires all three by default, but only Chromium was installed where this
-  version was built. The previous version's 14 tests passed in Firefox 155 and WebKit 26.6. Run
-  `npm run test:browser` with all three installed before relying on them.
-- **The camera** is tested in Chromium with a test camera that shows the QR code of a real invite.
-  It is not tested on a physical phone, in Firefox with a real code, or in Safari.
+- **Automated, for this version, in three engines:** Chromium 158 (the engine of Chrome and Edge),
+  Firefox 155 and WebKit 26.6 (the engine of Safari, in its Linux build). The end-to-end test
+  (`test/browser/e2e.js`) passes 30 of 30 in each, 90 in all. It plays whole checks through the real
+  release files as two people. Every way of sending and receiving is played as a whole check twice:
+  in a desktop window 1280px wide with a mouse, and in a phone window 390px wide with touch.
+- **Where an engine's test build cannot do what Chromium's can, the test says so in the test's own
+  name** and still checks what really happens:
+  - **The camera.** Only Chromium's test camera can be given a picture, so only there is a real
+    invite read from camera frames. Firefox's and WebKit's test cameras show a moving pattern: there
+    the camera opens, frames arrive, nothing is read, Stop closes it, and the invite is then read
+    from a photo. In WebKit the refusal is tested first (camera not allowed: one plain sentence, no
+    camera view).
+  - **Offline in WebKit.** The test tool's offline switch also breaks every read of a file or
+    picture in WebKit, which a browser that is merely offline does not do. So there the QR code drawn
+    offline is read by an independent decoder and its link is pasted; the page reading a picture back
+    is tested online in WebKit, and offline in Chromium and Firefox.
+  - **The clipboard.** Reading the clipboard back after Copy is checked in Chromium only. In Firefox
+    a paste is a real one (copied and pasted with the keyboard); in Chromium and WebKit it is the
+    paste event with the text in it.
+  - **Keyboard in Firefox.** Its headless build does not make a window active when the test switches
+    to it, so the test clicks once on an empty corner; everything inside the page is done by keyboard.
+- **The camera is not tested** on a physical phone, in Safari itself, or with a real code in front
+  of a Firefox or WebKit camera.
 - **What none of this covers:** the branded Chrome, Edge and Safari apps themselves, and physical
   phones and tablets. A trial check with a colleague on your own devices is the final check.
 - In a private window the page cannot remember earlier checks, so the run limit is not tracked

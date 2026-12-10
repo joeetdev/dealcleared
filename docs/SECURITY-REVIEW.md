@@ -216,12 +216,13 @@ are to be judged against this version by a session that did not build it.
 | 6.3.6 | A message of an earlier run of the same check was refused with wording about "blocks" and "runs". | Low | "That message is from an earlier try of this check." | Browser test "wrong messages are refused in plain words". |
 | 6.3.7 | The README published SHA-256 values of an older build, so the test that requires them failed. | Low | The README was rewritten for this version and carries the current values. | `build.test.js`. |
 | 6.3.8 | Two assertions in the old browser test could not fail (a `.catch` that swallowed a whole check, and a pattern that matches anything). | Low | Replaced by the new tests. | The browser test's exact count per engine. |
+| 6.3.9 | "Copied" was unreadable while the pointer rested on the button: the hover rule was the more specific one, so the green text sat on the accent colour (3.74:1 on the second theme's yellow). Found by the first WebKit run. | Low | The pressed state keeps its own colours under the pointer. | Browser test "the colours measured in the page", which now measures with the pointer on the button and after transitions have ended; `theme.test.js`. |
+| 6.3.10 | In WebKit's Linux build a camera attached to the view the moment it opened sometimes never showed a picture (more often than not with the test camera), so no code could ever be read. | Low | A camera view with no picture after 1.5 seconds is attached again, which starts it. | Browser test "QR code by camera" in WebKit (frames must arrive). |
 
 ### 6.4 Not tested, not reviewed
 
-- **Firefox and WebKit** were not run for this version: only Chromium was installed where it was
-  built. The browser test is written for all three and requires all three by default.
-- **The camera on a physical device**, and in any engine other than Chromium's test camera.
+- **The camera on a physical device.** Reading a code from camera frames is tested with Chromium's
+  test camera only; Firefox's and WebKit's test cameras cannot show a code (section 6.5).
 - **Physical phones**, the branded browser apps, and real share sheets and mail apps.
 - **A non-technical user** has not walked through this version (section 5.3 was the old flow).
 - **jsQR against hostile pictures.** It is pinned and cannot reach the network or the page's data,
@@ -230,3 +231,31 @@ are to be judged against this version by a session that did not build it.
   as separate text; the page now sends and expects them in one message. Each side's text contains
   what the other needs, but a check between the page and the MCP server is not tested.
 - **The hosted copy** (section 5.2) is still to be checked once it serves this version.
+
+### 6.5 Firefox and WebKit for this version (10 December 2026)
+
+Firefox 155 and WebKit 26.6 were installed and the browser test was run in all three engines for
+the first time on this version: 30 of 30 in each, 90 in all. The first run failed 6 tests in Firefox
+and 7 in WebKit. Two causes were in the page (6.3.9 and 6.3.10). The rest were in the test, and each
+engine now has a branch that says in the test's name what it exercises:
+
+- **Firefox, a paste made by a script.** Firefox gives a paste event built by a script an empty
+  clipboard, so four tests waited for a paste that never arrived. In Firefox the test now copies the
+  text with the keyboard in a scratch window and presses Control+V in the page: a real paste.
+- **Firefox, the active window.** Its headless build activates a window only when it is opened or
+  clicked. Until then Enter on a button and Tab do nothing there, and after the last control Tab
+  does not come round to the top. The keyboard test clicks once on an empty corner when it switches
+  windows, and uses Shift+Tab where Tab stops.
+- **WebKit, pictures of the page.** The test tool adds a `<style>` element before it takes a
+  picture, and the page's policy refuses it. The test now requires exactly that refusal (one console
+  line and one `style-src-elem` violation per picture, nothing else) and reports how many there were.
+- **WebKit, the camera.** The test expected a sentence the page does not say. Without permission the
+  page says "The camera was not allowed. Allow it, or use "QR code from a photo" instead."; the test
+  checks that, then allows the camera and checks that it opens, shows frames and closes.
+- **WebKit, offline.** The tool's offline switch fails every read of a Blob or File in WebKit, even
+  one made in the page's memory. The test proves that first, then carries each QR code as its
+  decoded link. A picture is read back offline in Chromium and Firefox, and online in WebKit.
+
+Not exercised: a code read from camera frames outside Chromium; a picture read back offline in
+WebKit; the clipboard read back after Copy outside Chromium; Safari itself (WebKit here is the
+Linux build), and any physical device.
