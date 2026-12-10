@@ -128,6 +128,7 @@ function start(doc, win) {
     const t = $('toast');
     t.textContent = text;
     t.classList.remove('in', 'top', 'inline');
+    if (t.parentNode !== doc.body) doc.body.appendChild(t); // a floating notice is measured where it floats
     show(t);
     // Never over a control or the QR code: try the bottom of the screen, then the top, and where both
     // would cover something (a phone screen full of buttons), show it in the page above the current step.
@@ -140,12 +141,29 @@ function start(doc, win) {
         if (first && first.parentNode) first.parentNode.insertBefore(t, first);
       }
     }
-    if (!t.classList.contains('inline') && t.parentNode !== doc.body) doc.body.appendChild(t);
     void t.offsetWidth;
     t.classList.add('in');
     win.clearTimeout(toastTimer);
     toastTimer = win.setTimeout(() => show(t, false), 3200);
+    // The page may still scroll (a control taking the focus): check again once it has settled.
+    win.requestAnimationFrame(() => win.requestAnimationFrame(keepToastClear));
   }
+
+  /**
+   * A floating notice that has come to cover something (the page scrolled under it): move it to the
+   * top, and if that covers something too, take it away. It was announced already (role="status").
+   */
+  function keepToastClear() {
+    const t = $('toast');
+    if (t.hidden || t.classList.contains('inline') || !coversSomething(t)) return;
+    if (!t.classList.contains('top')) {
+      t.classList.add('top');
+      if (!coversSomething(t)) return;
+    }
+    show(t, false);
+  }
+  win.addEventListener('scroll', keepToastClear, { passive: true });
+  win.addEventListener('resize', keepToastClear);
 
   /** Would this floating notice cover a visible control, a field or the QR code? @param {HTMLElement} t */
   function coversSomething(t) {

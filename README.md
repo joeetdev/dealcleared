@@ -17,8 +17,8 @@ There are two release files. They are the same page with the same code; only the
 
 | File | Look | SHA-256 |
 |---|---|---|
-| `dealcleared-match.html` | DealCleared (neutral, the default) | `e640b626216be099027a701030b50759304736045f3cd8ecd7e94fc6153c3d61` |
-| `dealcleared-match-ellul.html` | A second theme | `66dec6b4801bfec0ec8f939002e8bc58cfcea45af5073240294dcb78aa0c19d5` |
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `a558035dae47cb953da244c63fe0c0d61d6dd50f5a10daae08405c59728b235e` |
+| `dealcleared-match-ellul.html` | A second theme | `c60299b2e5f173d0f5425d7b2ebb472ea161ddab60ee61d8fbbebffcd8650270` |
 
 Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
 
