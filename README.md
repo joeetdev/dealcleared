@@ -17,8 +17,8 @@ There are two release files. They are the same page with the same code; only the
 
 | File | Look | SHA-256 |
 |---|---|---|
-| `dealcleared-match.html` | DealCleared (neutral, the default) | `23e2d059c6adef7365fe1fe0d8a7be247e81f8eb12f51e0a789c39c6d1dec1a8` |
-| `dealcleared-match-ellul.html` | A second theme | `f1f14043b54777a4a5de3ff2215b03ae2eae0ffb2669753823fe9a2994739a6b` |
+| `dealcleared-match.html` | DealCleared (neutral, the default) | `e640b626216be099027a701030b50759304736045f3cd8ecd7e94fc6153c3d61` |
+| `dealcleared-match-ellul.html` | A second theme | `66dec6b4801bfec0ec8f939002e8bc58cfcea45af5073240294dcb78aa0c19d5` |
 
 Both hashes are also in [`SHA256SUMS`](SHA256SUMS).
 
@@ -78,15 +78,26 @@ another check) is refused with one plain sentence, and nothing is lost.
 **The result** is shown large, with a **check code** such as `4F2A-91C0-7B3E-0D5C-A817` (20
 characters in five groups). Read your codes to each other, ideally on a phone call. If the codes
 match and the results match, nobody changed the messages or ran a separate check with each of you
-on the way (unless they could also change what you hear when you read the codes, see below). Everything technical (the sealed fingerprints, the step, the number of tries used, the
-version and hashes) is under **Details**.
+on the way (unless they could also change what you hear when you read the codes, see below).
+Everything technical (the sealed fingerprints, the step, the number of tries used, the version and
+hashes) is under **Details**.
 
 **Try again.** If one of you made a typo, the person who started can press **Try again** once, after
 you have agreed it. The other person is told it is the last try. A third try of the same check is
 refused on both sides.
 
-**If you both press "Start a check"**, the page says so when one invite meets the other, and offers
-one button: "Use their check instead". No try is used up.
+**If you both press "Start a check"**, the page says so when one invite meets the other. Both pages
+settle it the same way from the two invites, so exactly one of you is told "Use theirs" (one button:
+**Answer their check**, with the buyer you already entered) and the other is told "Keep yours" and
+waits for the reply. No try is used up.
+
+**Your own invite.** If you open your own invite in another tab or window of the same browser, the
+page says it is your own invite and to send it to the other person. Nothing is used up, and their
+real reply still works.
+
+**Messages with extra text.** Anything a chat or mail app puts before or after the message (a name
+and time, "On Tuesday Sam wrote:", a signature, "Sent from my iPhone", a quoted earlier message) is
+left out when the message is read. Only a message that is itself cut short or changed is refused.
 
 ## Sending and receiving
 
@@ -98,7 +109,7 @@ the page itself sends nothing.
 | **Copy** | Puts the message on your clipboard. Paste it into any chat or email. |
 | **Share** | Opens your device's share sheet. Shown only on devices and browsers that have one. |
 | **Email** | Opens your own mail app with the message in a new email (a `mailto:` address). |
-| **Copy link** | Copies a link, `https://dealcleared.com/match#m=…`. The message is the part after `#`. |
+| **Copy link** | Copies a link, `https://dealcleared.com/match#m=…`. The message is the part after `#`. The link always opens the online copy; from the downloaded file the page says so. Someone using their own downloaded file pastes the link or the message into it instead. |
 | **QR code** | Draws a QR code of that link, on your device. |
 | **Save as file** | Saves the message as a small text file. |
 
@@ -128,6 +139,8 @@ What you should know about each:
   camera closes when a code is read, when you press Stop, and by itself after two minutes.
 - **If the camera cannot be opened** (some browsers do not allow it for a page opened from disk, and
   you may have said no), the page says so. "QR code from a photo" needs no camera permission.
+- **Notices** ("Copied", "Step 2 of 4 received") never cover a button: they move to the top of the
+  screen, or into the page above the current step, and go when the screen changes.
 - **Email.** Every message is under 2,000 characters as a `mailto:` address (a test checks this). A
   mail app with a lower limit may cut it; the page then refuses the message as incomplete, and you
   can send it another way.
@@ -201,7 +214,7 @@ support, which every current mainstream browser has. What has actually been test
 
 - **Automated, for this version, in three engines:** Chromium 158 (the engine of Chrome and Edge),
   Firefox 155 and WebKit 26.6 (the engine of Safari, in its Linux build). The end-to-end test
-  (`test/browser/e2e.js`) passes 32 of 32 in each, 96 in all. It plays whole checks through the real
+  (`test/browser/e2e.js`) passes 35 of 35 in each, 105 in all. It plays whole checks through the real
   release files as two people. Every way of sending and receiving is played as a whole check twice:
   in a desktop window 1280px wide with a mouse, and in a phone window 390px wide with touch.
 - **Where an engine's test build cannot do what Chromium's can, the test says so in the test's own
@@ -211,12 +224,14 @@ support, which every current mainstream browser has. What has actually been test
     the camera opens, frames arrive, nothing is read, Stop closes it, and the invite is then read
     from a photo. In WebKit the refusal is tested first (camera not allowed: one plain sentence, no
     camera view).
-  - **The camera on the hosted page.** `dealcleared.com/match` is served with a
-    `Permissions-Policy` header that switches the camera off (`camera=()`), so in Chrome and Edge
-    "Scan a QR code" says plainly that this copy of the page cannot use the camera and points to
-    "QR code from a photo". The downloaded file is not affected. The test serves the page with that
-    header: Chromium refuses as described and opens the camera under `camera=(self)`; Firefox and
-    this WebKit build do not apply the header and open the camera either way.
+  - **The camera on the hosted page.** `dealcleared.com/match` is served with
+    `Permissions-Policy: camera=(self)` from this release, so the page may ask for the camera there
+    as it can in the downloaded file. (Until this release it was served with `camera=()`, which
+    switched the camera off in Chrome and Edge.) If a host does switch the camera off, the page says
+    plainly in Chrome and Edge that this copy cannot use the camera and points to "QR code from a
+    photo"; Firefox and Safari's engine do not apply the header. The test serves the page under both
+    headers: Chromium refuses under `camera=()` and opens the camera under `camera=(self)`; Firefox
+    and this WebKit build open the camera under either.
   - **Offline in WebKit.** The test tool's offline switch also breaks every read of a file or
     picture in WebKit, which a browser that is merely offline does not do. So there the QR code drawn
     offline is read by an independent decoder and its link is pasted; the page reading a picture back
@@ -285,7 +300,7 @@ You do not need to take our word for any of this.
    node test/run.js
    ```
 
-   It should end with `ALL 118 TESTS PASSED`. The runner checks that each test file ran the expected
+   It should end with `ALL 119 TESTS PASSED`. The runner checks that each test file ran the expected
    number of tests, not just that nothing crashed. The tests cover:
    - same entries give Same, different give Different, across spelling variants;
    - different check names never match;
@@ -346,7 +361,8 @@ You do not need to take our word for any of this.
   (about 1.7 billion names), from `crypto.getRandomValues` with rejection sampling for the digits.
 - **Messages:** one per step: a plain sentence for the person, then (steps 1 and 2) the sender's
   sealed fingerprint, then the block. When reading a message, the page and the MCP server ignore
-  whitespace and anything a chat app puts in front, and pass only the block to the core.
+  whitespace and anything a chat or mail app puts before or after the message (lines quoted with
+  `>` are an older message and are not read), and pass only the block to the core.
   Both fingerprints have therefore been exchanged before either side can learn the result.
 - **Share links:** `https://dealcleared.com/match#m=<base64url>`, the message packed as bytes
   (format, step and flags, run id, reference, payload, fingerprint). Read strictly, then parsed by
@@ -354,8 +370,8 @@ You do not need to take our word for any of this.
 - **Blocks:** `DEALCLEARED|v1|<deal>|run=<16 hex>|step=<n>/4|<base64url>|chk=<8 hex>`. `chk` is a
   truncated SHA-256 that catches copy-paste damage. It is not a security feature: Secure Comparator
   protects the content. The run number is chosen by the side that starts and binds the four blocks
-  together. Whitespace is ignored, so line-wrapping in chat is harmless. Any other text in front of
-  the block is refused by the core (`decodeMessage`).
+  together. Whitespace is ignored, so line-wrapping in chat is harmless. Any other text before or
+  after the block is refused by the core (`decodeMessage`).
 - **Check code:** the first 20 hex characters (80 bits) of
   `SHA-256(LP("dealcleared-match-check-code-v2") ‖ LP(block 1) ‖ … ‖ LP(block 4))`, shown in five
   groups of four. Each block is taken in its one canonical form: the core re-encodes the block it
@@ -366,8 +382,13 @@ You do not need to take our word for any of this.
   Comparator has accepted that block. A mistaken paste, an unanswered start, or a stale or replayed
   block 1 does not use up a check. (The limit is still checked, without counting, as soon as the
   first valid block arrives, so a missing retry agreement is caught early.)
-- **Storage:** only deal references and times of runs are kept, in the browser's `localStorage`.
+- **Storage:** only deal references and times of runs are kept, in the browser's `localStorage`,
+  and, while a check started in this browser is open, its run number and start time (so that
+  another tab can tell an invite is your own; removed when the check ends, ignored after a day).
   Entries, proof files, nonces, messages and camera pictures are never stored by the page.
+- **Both started:** when an invite arrives at a page waiting for the reply to its own invite, both
+  pages keep the check whose run number is lower (compared as text). Only the page whose invite
+  lost offers to switch.
 
 See [`SECURITY.md`](SECURITY.md) for the threat model, [`docs/API.md`](docs/API.md) for the core
 API, and [`docs/SECURITY-REVIEW.md`](docs/SECURITY-REVIEW.md) for the independent reviews and how

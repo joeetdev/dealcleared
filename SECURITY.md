@@ -93,8 +93,14 @@ and without any server.
    for this check and this run, moves anything on. The page writes untrusted text only as text
    (never as markup), so a message, file, picture or link cannot add anything to the page. A link or
    message that arrives while a check is in progress is either that check's next message, or is
-   refused in one sentence, or waits for a press: it never replaces the check silently. Leaving the
-   page mid-check asks first. The tests paste, drop, open and link markup, oversized and broken
+   refused in one sentence, or waits for a press: it never replaces the check silently.
+   **Leaving the page.** From the moment a buyer is typed or chosen until the result is shown, the
+   page asks the browser to confirm before leaving (`beforeunload`). The browser decides whether it
+   actually asks: current browsers show it only after the person has clicked or typed in the page,
+   and may skip it for the Back button (Safari's engine in particular did in the client
+   simulation). Closing, reloading or Back can therefore lose a check without a question; the
+   page then says, when a later message is brought in, that the page holding the check was closed or
+   refreshed and that a new check is needed. Nothing is used up by that. The tests paste, drop, open and link markup, oversized and broken
    input, and several hundred random links, and require the page to be unchanged afterwards.
 9. **The camera.** "Scan a QR code" asks the browser for video only, never sound, and only when
    pressed. Frames are drawn to a canvas in memory, read by jsQR on the device, and cleared; nothing
@@ -140,7 +146,10 @@ and without any server.
    other), after Secure Comparator has accepted it.
 5. **The run limit is a policy aid.** It is stored in the browser's `localStorage`, per deal
    reference. A party can clear it or use another browser. It stops honest mistakes and makes a
-   second run a deliberate act; the real limit is that every run needs the other side live.
+   second run a deliberate act; the real limit is that every run needs the other side live. Besides
+   the run counter, `localStorage` holds only the run numbers of checks started in this browser that
+   are still open, so another tab can tell an invite is your own; each is removed when its check
+   ends and ignored after a day. Recognising your own invite works only within one browser.
 6. **Domain granularity.** Only the domain is compared. Buyers who share a domain (a marketplace,
    a social network or webmail) are indistinguishable. The page shows the part it ignored and
    refuses input containing "@".
@@ -180,9 +189,11 @@ and without any server.
   from Secure Comparator's own proofs plus the check code compared by the two people.
 - The check code is computed in the core, inside `Session`, over the canonical encoding of each
   decoded block (`encodeMessage(decodeMessage(text))`), never over text a caller passes in, and
-  `decodeMessage` refuses anything but whitespace before the block. Friendly reading of chat-app
-  prefixes and whole page messages happens before the core (`parseChatMessage`, `extractBlock`), so
-  no caller (the page, a transport, the MCP server) can make the code depend on extra text.
+  `decodeMessage` refuses anything but whitespace before or after the block. Friendly reading of
+  anything a chat or mail app puts before or after a message (a name, a signature, a footer, a
+  quoted reply) happens before the core (`parseChatMessage`, `extractBlock`), and only the block
+  itself, ending at its 8-character `chk`, goes on; so no caller (the page, a transport, the MCP
+  server) can make the code depend on extra text.
 - The trap-based no-network test runs each released script's core and Themis parts in a Node `vm`
   sandbox. The user interface is exercised by the browser test, which also checks for zero requests
   and zero policy violations on every route. For this version it was run in Chromium, Firefox and

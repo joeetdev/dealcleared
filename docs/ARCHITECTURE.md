@@ -103,6 +103,16 @@ shown ("Step n of 4") is therefore worked out from what came in, never chosen.
 treated exactly like a paste. If not, the page shows a card and waits for a press: an invite can be
 opened; a later step belongs to a check in another tab, and can be copied across.
 
+**Both started, and your own invite.** If an invite arrives while this page waits for the reply to
+its own invite, both pages keep the check whose run number is lower, so only one side is offered
+"Answer their check" and the other is told to keep its own. While a check started here is open, its
+run number is kept in `localStorage` (and removed when the check ends), so another tab of the same
+browser recognises the invite as its own and says so instead of answering it.
+
+**Extra text around a message.** `parseChatMessage` (through the core's `findBlock`) leaves out
+anything before the message and anything after a complete block (a signature, a footer, a quoted
+reply), and passes only the block to `Session.receive`, whose core refuses any extra text.
+
 **The camera and photos.** "Scan a QR code" calls `getUserMedia` (video only), attaches the stream
 to a `<video>` element the script creates, and every quarter second draws a frame to an off-screen
 canvas and gives the pixels to the vendored jsQR. A photo or dropped picture is decoded with

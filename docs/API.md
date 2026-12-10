@@ -110,11 +110,13 @@ In real use the two sessions are on two machines, and the blocks travel through 
 
 - `encodeMessage({dealRef, runId, step, payload})`: `Promise<string>`, one block.
 - `decodeMessage(text)`: `Promise<{dealRef, runId, step, payload}>`; whitespace is ignored; any
-  other text in front of the block is refused (`MatchError` code `extra-text`); throws `MatchError`
+  other text in front of the block is refused (`MatchError` code `extra-text`), and text after it as
+  `malformed`; throws `MatchError`
   for anything malformed, damaged or wrongly sized. A decoded block re-encodes to exactly one text.
 - `extractBlock(text)`: the friendly reading for text from a person or an agent: finds the one
-  block (ignoring whitespace and anything in front, such as a chat app's name and time) and returns
-  it alone. Throws `not-dealcleared` when there is none and `several` when there are more. Its
+  block (ignoring whitespace, anything in front such as a chat app's name and time, and anything
+  after a complete block such as a signature, a mail footer or a quoted reply; lines quoted with `>`
+  are not read unless nothing else holds a block) and returns it alone. Throws `not-dealcleared` when there is none and `several` when there are more. Its
   result still goes through `decodeMessage`, and `Session` keeps only the canonical form, so it
   cannot change the check code.
 - `CHECK_CODE_HEX`: `20`, the hex characters (80 bits) shown in a check code.
@@ -124,7 +126,8 @@ In real use the two sessions are on two machines, and the blocks travel through 
 - `formatChatMessage({block, commitmentLine?, listFingerprint?})`: the text a person sends for one
   step: one plain sentence, then (steps 1 and 2) the sender's sealed fingerprint, then the block.
 - `parseChatMessage(text)`: `Promise<{step, dealRef, runId, block, commitment, listFingerprint}>`.
-  Finds the block anywhere in the pasted text (whitespace and chat-app names are ignored), requires
+  Finds the block anywhere in the pasted text, the same way as `extractBlock` (whitespace, a
+  chat-app name in front and a signature or quoted reply after it are ignored), requires
   a fingerprint for the same deal on steps 1 and 2, and throws `MatchError` in plain words otherwise.
 
 ### Share links and incoming text
