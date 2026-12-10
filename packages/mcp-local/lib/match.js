@@ -159,6 +159,7 @@ class ToolTransport {
  *   canonical: string,
  *   readback: string,
  *   commitment: {dealRef: string, canonicalSecret: string, nonceHex: string, commitment: string, line: string},
+ *   listFingerprint: string|null,
  *   openingPath: string,
  *   theirCommitment: string|null,
  *   run: Run|null
@@ -213,6 +214,8 @@ class MatchService {
     const dealRef = this._deal(args.deal_ref);
     let canonical;
     let readback;
+    /** @type {string|null} */
+    let listFingerprint = null;
     const notes = [];
     if (args.fields != null) {
       if (args.entry != null) throw new ToolError('Give either entry (a website domain) or fields, not both.');
@@ -227,6 +230,7 @@ class MatchService {
       if (!r.ok) throw new ToolError(r.error);
       canonical = r.value;
       readback = r.readback;
+      listFingerprint = r.fingerprint;
       notes.push(`List fingerprint ${r.fingerprint}: check that the other side sees the same one.`);
     } else {
       const d = core.normaliseDomain(args.entry);
@@ -245,7 +249,7 @@ class MatchService {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const openingPath = path.join(dir, `${dealRef}-${commitment.commitment.slice(0, 12)}.txt`);
     fs.writeFileSync(openingPath, core.formatOpening(commitment), { mode: 0o600, flag: 'wx' });
-    this.deals.set(dealRef, { dealRef, canonical, readback, commitment, openingPath, theirCommitment: null, run: null });
+    this.deals.set(dealRef, { dealRef, canonical, readback, commitment, listFingerprint, openingPath, theirCommitment: null, run: null });
     return {
       deal_ref: dealRef,
       you_are_checking: readback,
@@ -254,7 +258,8 @@ class MatchService {
       opening_saved_to: openingPath,
       next:
         'Show the user what they are checking and get their confirmation. Then post ONLY the sealed_fingerprint to the other side. ' +
-        'Never send the entry or the opening file to anyone. Get the other side\'s sealed fingerprint, then call start (if this side starts) or respond (when the first block arrives).',
+        'Never send the entry or the opening file to anyone. Get the other side\'s sealed fingerprint, then call start (if this side starts) or respond (when the first block arrives). ' +
+        'Against someone using the DealCleared page, their fingerprint arrives inside their message instead, and send_this_message is what to send them.',
     };
   }
 
@@ -271,7 +276,63 @@ class MatchService {
     }
     if (c.dealRef !== deal.dealRef) throw new ToolError(`That fingerprint is for deal ${c.dealRef}, but this is deal ${deal.dealRef}.`);
     if (c.commitment === deal.commitment.commitment) throw new ToolError('That is your own sealed fingerprint. Use the one the other side posted.');
-    deal.theirCommitment = core.formatCommitment(c.dealRef, c.commitment);
+    const line = core.formatCommitment(c.dealRef, c.commitment);
+    if (deal.theirCommitment && deal.run && deal.theirCommitment !== line) {
+      throw new ToolError('That sealed fingerprint is not the one the other side gave earlier in this run. Treat the check as failed and start again with prepare.');
+    }
+    deal.theirCommitment = line;
+  }
+
+  /**
+   * Friendly reading of what the assistant passes as the other side's block: a bare block, a block
+   * with a chat-app prefix, or a whole message from the DealCleared page (its sentence, the sealed
+   * fingerprint line on steps 1 and 2, a list marker in list mode, then the block). Only the block
+   * goes on to the core, which keeps nothing but its canonical encoding for the check code, so text
+   * around a block can never change the check code. A fingerprint inside a page message is recorded
+   * as theirs. Text that holds no block is passed on unchanged, so the core refuses it as usual.
+   * @param {Deal} deal
+   * @param {string} text
+   * @returns {Promise<string>}
+   */
+  async _incoming(deal, text) {
+    if (!/DEALCLEARED-COMMIT-V1|DEALCLEARED-KIND/.test(text.replace(/\s+/g, ''))) {
+      try {
+        return core.extractBlock(text);
+      } catch (e) {
+        return text;
+      }
+    }
+    let m;
+    try {
+      m = await core.parseChatMessage(text);
+    } catch (e) {
+      throw new ToolError(/** @type {Error} */ (e).message);
+    }
+    if (m.listFingerprint !== null && m.listFingerprint !== deal.listFingerprint) {
+      throw new ToolError(
+        deal.listFingerprint
+          ? `Their message compares a different list (fingerprint ${m.listFingerprint}, yours ${deal.listFingerprint}). Agree the same list first.`
+          : 'Their message compares choices from a list, but this side prepared a website domain. Agree what you are checking first.'
+      );
+    }
+    if (m.commitment) this._acceptTheirs(deal, core.formatCommitment(m.commitment.dealRef, m.commitment.commitment));
+    return m.block;
+  }
+
+  /**
+   * The whole message to send, for the DealCleared page or any chat: one sentence, this side's
+   * sealed fingerprint on steps 1 and 2 (and the list marker in list mode), then the block.
+   * @param {Deal} deal
+   * @param {string} block
+   * @param {number} step
+   */
+  _message(deal, block, step) {
+    const early = step <= 2;
+    return core.formatChatMessage({
+      block,
+      commitmentLine: early ? deal.commitment.line : null,
+      listFingerprint: early ? deal.listFingerprint : null,
+    });
   }
 
   /**
@@ -338,8 +399,10 @@ class MatchService {
     const res = { deal_ref: deal.dealRef };
     if (rejected.length) res.rejected = rejected;
     if (out.length) {
-      res.send_this_block = out[out.length - 1].block;
-      res.step = out[out.length - 1].step;
+      const last = out[out.length - 1];
+      res.send_this_block = last.block;
+      res.send_this_message = this._message(deal, last.block, last.step);
+      res.step = last.step;
     }
     if (run.result) {
       res.finished = true;
@@ -349,16 +412,22 @@ class MatchService {
     } else if (run.transport.pending) {
       res.waiting_for_step = run.transport.pending.expectStep;
       res.next = out.length
-        ? `Send send_this_block to the other side exactly as it is. When their reply (step ${run.transport.pending.expectStep}) arrives, call take_block with it.`
+        ? `Send send_this_block to the other side exactly as it is (or send_this_message if they use the DealCleared page). When their reply (step ${run.transport.pending.expectStep}) arrives, call take_block with it.`
         : `Waiting for the other side's block (step ${run.transport.pending.expectStep}). Call take_block with it.`;
     }
     return res;
   }
 
-  /** @param {{deal_ref: unknown, their_commitment: unknown, retry_agreed?: unknown}} args */
+  /** @param {{deal_ref: unknown, their_commitment?: unknown, retry_agreed?: unknown}} args */
   async start(args) {
     const deal = this._get(this._deal(args.deal_ref));
-    this._acceptTheirs(deal, args.their_commitment);
+    if (deal.run && !deal.run.result) {
+      throw new ToolError(`A run for deal ${deal.dealRef} is already in progress. To abandon it, call prepare again.`);
+    }
+    // Against the page, their fingerprint arrives inside their reply (step 2), before this side can
+    // learn the result (step 4); take_block refuses step 2 if no fingerprint is known by then.
+    if (args.their_commitment != null) this._acceptTheirs(deal, args.their_commitment);
+    else deal.theirCommitment = null;
     const retryAgreed = args.retry_agreed === true;
     try {
       this.ledger.assertAllowed(deal.dealRef, { retryAgreed });
@@ -369,14 +438,22 @@ class MatchService {
     return this._report(deal);
   }
 
-  /** @param {{deal_ref: unknown, their_commitment: unknown, block: unknown, retry_agreed?: unknown}} args */
+  /** @param {{deal_ref: unknown, their_commitment?: unknown, block: unknown, retry_agreed?: unknown}} args */
   async respond(args) {
     const deal = this._get(this._deal(args.deal_ref));
-    this._acceptTheirs(deal, args.their_commitment);
     if (typeof args.block !== 'string') throw new ToolError('block must be the text of the first block the other side sent.');
+    if (deal.run && !deal.run.result) {
+      throw new ToolError(`A run for deal ${deal.dealRef} is already in progress. To abandon it, call prepare again.`);
+    }
+    deal.theirCommitment = null;
+    if (args.their_commitment != null) this._acceptTheirs(deal, args.their_commitment);
+    const block = await this._incoming(deal, args.block);
+    if (!deal.theirCommitment) {
+      throw new ToolError('The other side\'s sealed fingerprint is missing. Pass their_commitment, or their whole message if it carries a DEALCLEARED-COMMIT-V1 line.');
+    }
     const run = await this._begin(deal, 'responder', args.retry_agreed === true);
     await run.transport.idle();
-    run.transport.deliver(args.block);
+    run.transport.deliver(block);
     return this._report(deal);
   }
 
@@ -386,7 +463,12 @@ class MatchService {
     if (!deal.run) throw new ToolError(`No run is in progress for deal ${deal.dealRef}. Call start or respond first.`);
     if (deal.run.result) throw new ToolError(`The check for deal ${deal.dealRef} is already finished. Call result.`);
     if (typeof args.block !== 'string') throw new ToolError('block must be the text the other side sent.');
-    deal.run.transport.deliver(args.block);
+    const block = await this._incoming(deal, args.block);
+    const pending = deal.run.transport.pending;
+    if (!deal.theirCommitment && pending && pending.expectStep === 2) {
+      throw new ToolError('The other side\'s sealed fingerprint is missing. Pass their whole message (it carries a DEALCLEARED-COMMIT-V1 line), or call start again with their_commitment.');
+    }
+    deal.run.transport.deliver(block);
     return this._report(deal);
   }
 

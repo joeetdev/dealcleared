@@ -1,6 +1,6 @@
 {
   "name": "dealcleared-match-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local stdio MCP server for DealCleared Match: lets your own AI assistant run a private Same/Different check for you, on your machine, with no network access.",
   "license": "Apache-2.0",
   "homepage": "https://dealcleared.com/match",
