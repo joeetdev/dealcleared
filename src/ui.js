@@ -73,6 +73,7 @@ function start(doc, win) {
   /** Show exactly these views, in page order. @param {string[]} ids */
   const views = (ids) => {
     if (!ids.includes('view-paste')) stopScan();
+    show($('toast'), false); // a notice belongs to the screen it was shown on
     for (const id of VIEWS) show($(id), ids.includes(id));
   };
   /** @param {string} id */
@@ -126,14 +127,38 @@ function start(doc, win) {
   function toast(text) {
     const t = $('toast');
     t.textContent = text;
-    // Never over the QR code: someone may be scanning it.
-    t.classList.toggle('top', open('view-send') && !$('out-qr-box').hidden);
+    t.classList.remove('in', 'top', 'inline');
     show(t);
-    t.classList.remove('in');
+    // Never over a control or the QR code: try the bottom of the screen, then the top, and where both
+    // would cover something (a phone screen full of buttons), show it in the page above the current step.
+    if (coversSomething(t)) {
+      t.classList.add('top');
+      if (coversSomething(t)) {
+        t.classList.remove('top');
+        t.classList.add('inline');
+        const first = VIEWS.map((id) => $(id)).find((el) => !el.hidden);
+        if (first && first.parentNode) first.parentNode.insertBefore(t, first);
+      }
+    }
+    if (!t.classList.contains('inline') && t.parentNode !== doc.body) doc.body.appendChild(t);
     void t.offsetWidth;
     t.classList.add('in');
     win.clearTimeout(toastTimer);
     toastTimer = win.setTimeout(() => show(t, false), 3200);
+  }
+
+  /** Would this floating notice cover a visible control, a field or the QR code? @param {HTMLElement} t */
+  function coversSomething(t) {
+    const r = t.getBoundingClientRect();
+    const vh = win.innerHeight || doc.documentElement.clientHeight;
+    for (const el of doc.querySelectorAll('button, a[href], input, textarea, select, summary, label.button, #out-qr-svg, #check-code')) {
+      if (el === t || t.contains(el)) continue;
+      const e = el.getBoundingClientRect();
+      if (e.width === 0 || e.height === 0 || e.bottom <= 0 || e.top >= vh) continue;
+      if (/** @type {HTMLElement} */ (el).classList.contains('sr-only')) continue;
+      if (e.left < r.right && e.right > r.left && e.top < r.bottom && e.bottom > r.top) return true;
+    }
+    return false;
   }
 
   /** @param {number} step 0 hides the bar @param {string} [text] */
@@ -212,10 +237,72 @@ function start(doc, win) {
     $('use-list').disabled = !!state.role;
   }
 
+  /* ------------------------------------- checks this browser has started */
+
+  // While a check started here is open, its run number (never a reference or an entry) is kept in
+  // localStorage, so another tab or window of this browser can tell that an invite is its own. It is
+  // removed when the check ends (result, Cancel, Start over, a failure) and ignored after a day.
+  const STARTED_KEY = 'dealcleared-match.started.v1';
+  const STARTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  /** @returns {Record<string, number>} */
+  function startedRuns() {
+    try {
+      const v = JSON.parse(win.localStorage.getItem(STARTED_KEY) || '{}');
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+      /** @type {Record<string, number>} */
+      const out = {};
+      for (const [k, t] of Object.entries(v)) if (/^[0-9a-f]{16}$/.test(k) && typeof t === 'number' && Date.now() - t < STARTED_MAX_AGE_MS) out[k] = t;
+      return out;
+    } catch (e) {
+      return {};
+    }
+  }
+  /** @param {Record<string, number>} all */
+  function saveStarted(all) {
+    try {
+      if (Object.keys(all).length) win.localStorage.setItem(STARTED_KEY, JSON.stringify(all));
+      else win.localStorage.removeItem(STARTED_KEY);
+    } catch (e) {
+      /* storage unavailable: the check works, own invites are just not recognised in other tabs */
+    }
+  }
+  /** @param {string} runId */
+  function markStarted(runId) {
+    const all = startedRuns();
+    all[runId] = Date.now();
+    saveStarted(all);
+  }
+  /** @param {string|null} runId */
+  function unmarkStarted(runId) {
+    const all = startedRuns();
+    if (runId && all[runId] !== undefined) {
+      delete all[runId];
+      saveStarted(all);
+    } else if (win.localStorage && win.localStorage.getItem(STARTED_KEY) !== null) {
+      saveStarted(all); // drop expired entries
+    }
+  }
+  /** An invite this browser made, in this tab or another. @param {Parsed} m */
+  const isOwnInvite = (m) => m.step === 1 && startedRuns()[m.runId] !== undefined;
+  const OWN_INVITE = 'This is your own invite. Send it to the other person: they open it on their own device.';
+
+  /** End the current run, if any: wipe its comparator and forget that it was started here. */
+  function endSession() {
+    if (!state.session) return;
+    if (state.role === 'initiator') {
+      try {
+        unmarkStarted(state.session.runId);
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    state.session._destroy();
+  }
+
   /* ----------------------------------------------------- the two paths */
 
   function goHome() {
-    if (state.session) state.session._destroy();
+    endSession();
     state = fresh();
     pendingLink = null;
     wipeInputs();
@@ -240,7 +327,7 @@ function start(doc, win) {
   async function startCheck(o = {}) {
     if (!o.retry) {
       const keepMode = $('use-list').checked;
-      if (state.session) state.session._destroy();
+      endSession();
       state = fresh();
       state.mode = keepMode ? 'fields' : 'domain';
       for (let i = 0; i < 5; i++) {
@@ -259,7 +346,7 @@ function start(doc, win) {
   }
 
   function receiveCheck() {
-    if (state.session) state.session._destroy();
+    endSession();
     state = fresh();
     state.role = 'responder';
     state.expect = 1;
@@ -326,7 +413,7 @@ function start(doc, win) {
       if (!a.ok) return entryError(a.error);
       state.canonical = core.domainSecret(a.value);
       readback = core.displayDomain(a);
-      if (a.dropped) {
+      if (/[^/?#\\]/.test(a.dropped)) {
         note = `Only ${a.value} is compared, not "${a.dropped}". If ${a.value} is a shared site (social network, marketplace or webmail), every buyer on it would count as the Same. Then change it to the buyer's own website.`;
       }
       if (a.international) {
@@ -384,6 +471,7 @@ function start(doc, win) {
     if (state.role === 'initiator') {
       ledger.assertAllowed(state.dealRef, { retryAgreed: state.retryAgreed });
       const block = await state.session.start();
+      markStarted(must(state.session.runId));
       state.listFingerprint = state.mode === 'fields' ? await core.schemaFingerprint(schema) : null;
       state.expect = 2;
       sendMessage(core.formatChatMessage({ block, commitmentLine: state.commitment.line, listFingerprint: state.listFingerprint }), 1);
@@ -489,7 +577,13 @@ function start(doc, win) {
 
   $('out-link').addEventListener('click', async () => {
     const ok = await copyText(shareLink());
-    toast(ok ? 'Link copied. Send it to them: it opens this message on their side.' : 'Could not copy the link. Use Copy instead.');
+    toast(
+      !ok
+        ? 'Could not copy the link. Use Copy instead.'
+        : win.location.protocol === 'file:'
+          ? 'Link copied. It opens the online copy at dealcleared.com/match. If they use their own downloaded file, they paste the link or the message into it instead.'
+          : 'Link copied. Send it to them: it opens this message on their side.'
+    );
   });
 
   $('out-qr').addEventListener('click', () => {
@@ -513,6 +607,7 @@ function start(doc, win) {
     path.setAttribute('class', 'qr-fg');
     svg.appendChild(bg);
     svg.appendChild(path);
+    show($('out-qr-file'), win.location.protocol === 'file:');
     show(box);
     show($('toast'), false);
     $('out-qr').setAttribute('aria-expanded', 'true');
@@ -612,7 +707,12 @@ function start(doc, win) {
       if (open('view-entry') || open('view-confirm')) return toast('Finish this step first. Then bring in their message.');
       // No check is waiting for a message: the first screen, a link card, or a finished check.
       if (m.step !== 1) {
-        return problem('That message continues a check that is not open on this page. Go to the page where you started it and paste it there.');
+        if (state.result && state.session && m.dealRef === state.dealRef && m.runId === state.session.runId) {
+          return problem('This check is already finished. Its result is shown on this page.');
+        }
+        return problem(
+          'That message continues a check that is not open on this page. Go to the page where you started it and paste it there. If that page was closed or refreshed, the check cannot continue: start a new check together.'
+        );
       }
       if (state.result && !open('view-home')) return offerLink(m);
       receiveCheck();
@@ -621,6 +721,9 @@ function start(doc, win) {
       busy = false;
     }
   }
+
+  const BOTH_STARTED_SWITCH = 'You both started a check. Use theirs: press the button to answer it with the buyer you already entered.';
+  const BOTH_STARTED_KEEP = 'You both started a check. Keep yours: they will answer your invite, so wait for their reply.';
 
   /** @param {Parsed} m a well-formed message, while the paste card is open */
   async function handleMessage(m) {
@@ -631,7 +734,14 @@ function start(doc, win) {
     // A new invite in the middle of a check: never acted on without a press.
     if (m.step === 1 && m.runId !== s.runId) {
       if (state.role === 'initiator' && state.expect === 2) {
-        return pasteError('You both started a check. Only one of you should.', 'Use their check instead', () => switchToTheirs(m));
+        // Both started. Both pages settle it the same way, from the two invites alone: the check whose
+        // run number is lower is used. So exactly one side is offered to switch, and the other is told
+        // to keep its own check and wait. (Earlier both were offered to switch; if both did, neither
+        // check could finish.)
+        if (m.runId < must(s.runId)) {
+          return pasteError(BOTH_STARTED_SWITCH, 'Answer their check', () => switchToTheirs(m));
+        }
+        return pasteError(BOTH_STARTED_KEEP, 'Keep my check', clearPaste);
       }
       return pasteError('This is a new check from them. Opening it ends the check on this page.', 'Open the new check', () => {
         receiveCheck();
@@ -639,6 +749,15 @@ function start(doc, win) {
       });
     }
     if (m.dealRef !== state.dealRef) {
+      if (state.role === 'responder' && m.step === 2) {
+        // A reply to an invite of ours, while we answer theirs: both of you switched to the other's
+        // check (possible only with an older copy of the page on one side). Neither can finish.
+        return pasteError(
+          'You both switched to the other one\'s check, so neither check can finish. Both press Cancel, agree who starts, and only that person starts a new check. No try has been used up.',
+          'Back to start',
+          goHome
+        );
+      }
       return pasteError(`This message is for another check (${core.displayDealRef(m.dealRef)}). Bring in the message for ${shown()}.`, 'Clear and try again', clearPaste);
     }
     if (core.STEP_SENDER[m.step] === state.role) {
@@ -679,8 +798,15 @@ function start(doc, win) {
   /** @param {Parsed} m */
   function receivedInvite(m) {
     if (m.step !== 1) {
-      return pasteError('This is not an invite. Bring in the first message they sent, or start a check yourself.', 'Clear and try again', clearPaste);
+      return pasteError(
+        m.step === 2
+          ? 'This is a reply, not an invite. If you started this check, the page that held it was closed or refreshed, so it cannot continue. Start a new check together.'
+          : 'This message continues a check that is not open on this page. If the page that held it was closed or refreshed, the check cannot continue. Start a new check together.',
+        'Back to start',
+        goHome
+      );
     }
+    if (isOwnInvite(m)) return pasteError(OWN_INVITE, 'Clear and try again', clearPaste);
     const st = ledger.status(m.dealRef);
     if (st.refused) return pasteError('This check has already been tried twice. Ask them to start a new check.', 'Back to start', goHome);
     state.dealRef = m.dealRef;
@@ -700,7 +826,7 @@ function start(doc, win) {
   async function switchToTheirs(m) {
     const canonical = state.canonical;
     const mode = state.mode;
-    if (state.session) state.session._destroy();
+    endSession();
     state = fresh();
     state.role = 'responder';
     state.mode = mode;
@@ -949,6 +1075,7 @@ function start(doc, win) {
   /** @param {import('./core.js').Result} result */
   async function showResult(result) {
     state.result = result;
+    if (state.role === 'initiator' && state.session) unmarkStarted(state.session.runId);
     state.checkCode = await must(state.session).checkCode();
     state.finishedAt = new Date();
     $('check-code').textContent = state.checkCode;
@@ -980,7 +1107,7 @@ function start(doc, win) {
   });
 
   $('retry').addEventListener('click', () => {
-    if (state.session) state.session._destroy();
+    endSession();
     const ref = state.dealRef;
     const mode = state.mode;
     state = fresh();
@@ -993,7 +1120,7 @@ function start(doc, win) {
 
   /** A failure that ends the run: one sentence and one button. @param {any} e */
   function stopWith(e) {
-    if (state.session) state.session._destroy();
+    endSession();
     const text = e && e.code === 'limit' ? e.message : 'This check stopped without a result. Start a new check together.';
     views(['view-paste']);
     pasteError(text, 'Start a new check', goHome);
@@ -1077,8 +1204,11 @@ function start(doc, win) {
 
   /** A check that would be lost: an entry is sealed and the result has not been reached. */
   const inProgress = () => !!state.commitment && !state.result;
+  /** Leaving would lose something: a check in progress, or a buyer typed or chosen but not yet sealed. */
+  const wouldLose = () =>
+    inProgress() || (!!state.role && !state.result && (!!state.canonical || !!$('domain').value.trim() || ((open('view-entry') || open('view-confirm')) && state.mode === 'fields')));
   win.addEventListener('beforeunload', (e) => {
-    if (inProgress()) {
+    if (wouldLose()) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -1117,6 +1247,17 @@ function start(doc, win) {
    * @param {string} [text] the message as text, for "Copy the message"
    */
   function offerLink(m, text = '') {
+    if (m && isOwnInvite(m)) {
+      pendingLink = null;
+      $('h-link').textContent = 'This is your own invite';
+      $('link-text').textContent = 'You started this check in this browser. ' + OWN_INVITE.replace(/^This is your own invite\. /, '');
+      show($('link-use'), false);
+      show($('link-copy'), false);
+      $('link-dismiss').textContent = 'Close';
+      show($('view-link'));
+      $('h-link').focus();
+      return;
+    }
     pendingLink = { m, text };
     const invite = !!m && m.step === 1;
     $('h-link').textContent = !m ? 'This link is not complete' : invite ? 'You have received a check' : 'This message belongs to a check you already have open';

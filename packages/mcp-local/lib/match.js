@@ -237,7 +237,7 @@ class MatchService {
       if (!d.ok) throw new ToolError(d.error);
       canonical = core.domainSecret(d.value);
       readback = core.displayDomain(d);
-      if (d.dropped) notes.push(`Ignored "${d.dropped}". Only the domain is compared, so two buyers on one shared platform would count as the Same.`);
+      if (/[^/?#\\]/.test(d.dropped)) notes.push(`Ignored "${d.dropped}". Only the domain is compared, so two buyers on one shared platform would count as the Same.`);
       if (d.international) {
         notes.push(`International domain: shown as ${d.unicode}, compared as ${d.value}. Letters from other alphabets can look identical; if in doubt, confirm the xn-- form with the other side.`);
       }

@@ -63,7 +63,7 @@ const explicit = process.env.DCM_BROWSERS ? process.env.DCM_BROWSERS.split(',').
 const ENGINES = explicit || ['chromium', 'firefox', 'webkit'];
 
 /** Tests per engine; the run fails unless exactly this many ran and passed in every engine used. */
-const EXPECTED_PER_ENGINE = 32;
+const EXPECTED_PER_ENGINE = 35;
 
 /**
  * The two sizes every sending and receiving route is played at. The phone is 390px wide with touch
@@ -211,6 +211,24 @@ async function receive(p, invite, domain) {
   return out(p);
 }
 
+/** A notice on screen never covers a control, a field or the QR code (client simulation F6). */
+async function assertToastClear(p, label) {
+  const covered = await p.page.evaluate(() => {
+    const t = document.getElementById('toast');
+    if (!t || t.hidden || t.classList.contains('inline')) return [];
+    const r = t.getBoundingClientRect();
+    const out = [];
+    for (const el of document.querySelectorAll('button, a[href], input, textarea, select, summary, label.button, #out-qr-svg')) {
+      if (el.classList.contains('sr-only')) continue;
+      const e = el.getBoundingClientRect();
+      if (e.width === 0 || e.height === 0 || e.bottom <= 0 || e.top >= window.innerHeight) continue;
+      if (e.left < r.right && e.right > r.left && e.top < r.bottom && e.bottom > r.top) out.push(el.id || el.tagName);
+    }
+    return out;
+  });
+  assert.deepStrictEqual(covered, [], `${label}: the notice covers a control`);
+}
+
 /**
  * A whole check between two parties. `route(from, to, step)` moves each message (default: the box).
  * `openInvite(a)` may instead return the party that opened the invite (a new tab from a link).
@@ -235,12 +253,15 @@ async function check(a, b, { domainA, domainB, route = null, openInvite = null }
   await move(b, a, 2);
   await heading(a, 'Send this back');
   assert.strictEqual(await stepShown(a), 'Step 3 of 4: send this back');
+  await assertToastClear(a, 'step 3');
   await move(a, b, 3);
   await visible(b, '#view-result');
   await heading(b, 'Send this last message');
   assert.strictEqual(await stepShown(b), 'Step 4 of 4: send the last message');
+  await assertToastClear(b, 'step 4');
   await move(b, a, 4);
   await visible(a, '#view-result');
+  await assertToastClear(a, 'result');
   assert.strictEqual(await stepShown(a), 'Step 4 of 4: done');
   const codes = [await text(a, '#check-code'), await text(b, '#check-code')];
   assert.match(codes[0], /^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/, 'an 80-bit check code in five groups');
@@ -593,6 +614,10 @@ async function runEngine(engine, browser) {
     await a.page.click('#codes-match');
     assert.strictEqual(await a.page.isVisible('#codes-warn'), false);
     assert.strictEqual(await a.page.isVisible('#codes-ok'), true);
+    assert.strictEqual(
+      await text(a, '#codes-ok'),
+      'Good. If you compared the codes by phone, or another way the person passing the messages cannot change, the result is genuine.'
+    );
     // Details: the facts are there once opened.
     await a.page.click('#details summary');
     assert.match(await text(a, '#my-commit'), /^DEALCLEARED-COMMIT-V1\|[A-Z0-9-]+\|[0-9a-f]{64}$/);
@@ -652,35 +677,188 @@ async function runEngine(engine, browser) {
     await b.page.click('#in-error-action');
   });
 
-  await T('both started: one sentence, one button, and the check finishes with no run used up', async () => {
+  await T('both started (client simulation F1): both pages settle it the same way, both press the button each is offered, the check finishes, no run is used up', async () => {
     const glog = newLog();
     const a = await newParty(browser, 'A', glog, NEUTRAL);
     const b = await newParty(browser, 'B', glog, NEUTRAL);
     const ia = await start(a, 'example.com');
     const ib = await start(b, 'example.com');
+    // Each brings in the other's invite, as two people who both started would.
     await deliver(a, ib);
-    assert.strictEqual(await text(a, '#in-error'), 'You both started a check. Only one of you should.');
-    assert.strictEqual(await text(a, '#in-error-action'), 'Use their check instead');
-    assert.strictEqual(await out(a), ia, 'nothing changes until the button is pressed');
-    await a.page.click('#in-error-action');
-    await heading(a, 'Send your reply');
-    await deliver(b, await out(a));
-    await heading(b, 'Send this back');
-    await deliver(a, await out(b));
-    await visible(a, '#view-result');
-    await deliver(b, await out(a));
-    await visible(b, '#view-result');
-    assert.strictEqual(await text(a, '#result-value'), 'Same');
+    await deliver(b, ia);
+    const runOf = (m) => /\|run=([0-9a-f]{16})\|/.exec(m)[1];
+    // The check with the lower run number is used: the same rule on both pages, from the two invites alone.
+    const [keeper, switcher, keptInvite, droppedInvite] = runOf(ia) < runOf(ib) ? [a, b, ia, ib] : [b, a, ib, ia];
+    assert.strictEqual(await text(switcher, '#in-error'), 'You both started a check. Use theirs: press the button to answer it with the buyer you already entered.');
+    assert.strictEqual(await text(switcher, '#in-error-action'), 'Answer their check');
+    assert.strictEqual(await text(keeper, '#in-error'), 'You both started a check. Keep yours: they will answer your invite, so wait for their reply.');
+    assert.strictEqual(await text(keeper, '#in-error-action'), 'Keep my check');
+    assert.strictEqual(await out(keeper), keptInvite, 'nothing changes until a button is pressed');
+    assert.strictEqual(await out(switcher), droppedInvite);
+    // Both press the button they are offered. The keeper's only clears the box: its check stays open.
+    await front(keeper);
+    await keeper.page.click('#in-error-action');
+    assert.strictEqual(await keeper.page.isVisible('#in-error-box'), false);
+    assert.strictEqual(await out(keeper), keptInvite);
+    assert.strictEqual(await stepShown(keeper), 'Step 1 of 4: send the invite');
+    await front(switcher);
+    await switcher.page.click('#in-error-action');
+    await heading(switcher, 'Send your reply');
+    const reply = await out(switcher);
+    // A reply to the dropped invite from someone else (as if the other side had switched too, with an
+    // older copy of the page) is named for what it is, and changes nothing.
+    const d = await newParty(browser, 'D', glog, NEUTRAL);
+    const strayReply = await receive(d, droppedInvite, 'example.com');
+    await deliver(switcher, strayReply);
+    assert.match(await text(switcher, '#in-error'), /^You both switched to the other one's check, so neither check can finish\./);
+    assert.strictEqual(await out(switcher), reply);
+    // The real exchange finishes.
+    await deliver(keeper, reply);
+    await heading(keeper, 'Send this back');
+    await deliver(switcher, await out(keeper));
+    await visible(switcher, '#view-result');
+    await deliver(keeper, await out(switcher));
+    await visible(keeper, '#view-result');
+    assert.deepStrictEqual([await text(a, '#result-value'), await text(b, '#result-value')], ['Same', 'Same']);
     assert.strictEqual(await text(a, '#check-code'), await text(b, '#check-code'));
-    // A's own invite was never counted, and the shared check counted once on each side.
-    const refA = /\|([A-Z0-9-]+)\|run=/.exec(ia)[1];
-    const refB = /\|([A-Z0-9-]+)\|run=/.exec(ib)[1];
+    // The dropped invite was never counted, and the shared check counted once on each side.
+    const ref = (m) => /\|([A-Z0-9-]+)\|run=/.exec(m)[1];
     for (const p of [a, b]) {
       const runs = await p.page.evaluate(() => JSON.parse(localStorage.getItem('dealcleared-match.runs.v1') || '{}'));
-      assert.strictEqual(runs[refA], undefined);
-      assert.strictEqual(runs[refB].count, 1);
+      assert.strictEqual(runs[ref(droppedInvite)], undefined);
+      assert.strictEqual(runs[ref(keptInvite)].count, 1);
     }
+    await done(glog, a, b, d);
+  });
+
+  await T('client simulation F2: a signature, a mail footer or a quoted reply after a message is left out, and the check finishes', async () => {
+    const glog = newLog();
+    const a = await newParty(browser, 'A', glog, NEUTRAL);
+    const b = await newParty(browser, 'B', glog, NEUTRAL);
+    const bring = async (p, message) => {
+      await deliver(p, message);
+      if ((await p.page.isVisible('#view-paste')) && (await p.page.inputValue('#in-msg')) === message) await p.press('#in-submit');
+    };
+    const quote = (m) => m.split('\n').map((l) => '> ' + l).join('\n');
+    const invite = await start(a, 'example.com');
+    await front(b);
+    await b.press('#go-receive');
+    // A cut-off invite is still refused as damaged, signature or not.
+    await bring(b, invite.slice(0, -3) + '\n\nSent from my iPhone');
+    assert.match(await text(b, '#in-error'), /missing or changed/);
+    await b.press('#in-error-action');
+    await bring(b, invite + '\n\nKind regards,\nSam Broker\nSent from my iPhone');
+    await enter(b, 'https://www.example.com/');
+    await heading(b, 'Send your reply');
+    const reply = await out(b);
+    await bring(a, reply + '\n\n-- \nSam Broker\nAcme Data Ltd | +44 20 0000 0000\nSent from Outlook for iOS');
+    await heading(a, 'Send this back');
+    await bring(b, 'Here is the next one.\n\n' + (await out(a)) + '\n\nOn Tue, A <a@example.com> wrote:\n' + quote(reply));
+    await visible(b, '#view-result');
+    await heading(b, 'Send this last message');
+    await bring(a, (await out(b)) + '\nGet Outlook for Android');
+    await visible(a, '#view-result');
+    assert.deepStrictEqual([await text(a, '#result-value'), await text(b, '#result-value')], ['Same', 'Same']);
+    assert.strictEqual(await text(a, '#check-code'), await text(b, '#check-code'));
     await done(glog, a, b);
+  });
+
+  await T('client simulation F4: the starter opening their own invite in another tab is told so, no try is used, and the real reply still works', async () => {
+    const glog = newLog();
+    const a = await newParty(browser, 'A', glog, NEUTRAL);
+    const b = await newParty(browser, 'B', glog, NEUTRAL);
+    const invite = await start(a, 'example.com');
+    const link = await linkOf(a);
+    const ref = core.displayDealRef((await core.parseChatMessage(invite)).dealRef);
+    // A second tab of the starter's own browser opens the invite's link.
+    const self = await a.context.newPage();
+    const selfRequests = [];
+    self.on('request', (r) => {
+      if (r.url().split('#')[0] !== url(NEUTRAL)) selfRequests.push(r.url());
+    });
+    await self.goto(url(NEUTRAL) + link.slice(link.indexOf('#')));
+    await self.waitForSelector('#lib-status.ok', { timeout: 30000 });
+    await self.waitForSelector('#view-link:not([hidden])');
+    assert.strictEqual(await self.textContent('#h-link'), 'This is your own invite');
+    assert.match(await self.textContent('#link-text'), /^You started this check in this browser\. Send it to the other person/);
+    assert.strictEqual(await self.isVisible('#link-use'), false);
+    // Pasted into "I've received a check" there, it is refused the same way.
+    await self.click('#link-dismiss');
+    await self.click('#go-receive');
+    await self.fill('#in-msg', invite);
+    await self.waitForSelector('#in-error-box:not([hidden])');
+    assert.strictEqual(await self.textContent('#in-error'), 'This is your own invite. Send it to the other person: they open it on their own device.');
+    assert.deepStrictEqual(selfRequests, []);
+    await self.close();
+    // No try was used, and the real other side's reply moves the check on.
+    assert.strictEqual(await a.page.evaluate(() => localStorage.getItem('dealcleared-match.runs.v1')), null);
+    const reply = await receive(b, invite, 'example.com');
+    await deliver(a, reply);
+    await heading(a, 'Send this back');
+    await deliver(b, await out(a));
+    await visible(b, '#view-result');
+    await deliver(a, await out(b));
+    await visible(a, '#view-result');
+    assert.deepStrictEqual([await text(a, '#result-value'), await text(b, '#result-value')], ['Same', 'Same']);
+    assert.strictEqual(await text(a, '#d-runs'), '1 of 2');
+    // Once the check has a result, nothing about it is kept for recognising invites.
+    assert.strictEqual(await a.page.evaluate(() => localStorage.getItem('dealcleared-match.started.v1')), null);
+    assert.ok(ref.length > 0);
+    await done(glog, a, b);
+  });
+
+  await T('client simulation F5 and F9: plain words for a finished check and a refreshed page; a bare trailing slash gives no warning; leaving asks once a buyer is typed', async () => {
+    const glog = newLog();
+    const a = await newParty(browser, 'A', glog, NEUTRAL);
+    const b = await newParty(browser, 'B', glog, NEUTRAL);
+    const leavingAsks = (p) =>
+      p.page.evaluate(() => {
+        const e = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(e);
+        return e.defaultPrevented;
+      });
+    await front(a);
+    assert.strictEqual(await leavingAsks(a), false, 'nothing to lose on the first screen');
+    await a.press('#go-start');
+    await a.page.fill('#domain', 'example.com/');
+    assert.strictEqual(await leavingAsks(a), true, 'a typed buyer would be lost');
+    await a.press('#entry-check');
+    await visible(a, '#view-confirm');
+    assert.strictEqual(await a.page.isVisible('#readback-note'), false, 'a bare trailing slash is not a path: no shared-site warning');
+    await a.press('#entry-confirm');
+    await heading(a, 'Send the invite');
+    const invite = await out(a);
+    const reply = await receive(b, invite, 'example.com');
+    await deliver(a, reply);
+    await heading(a, 'Send this back');
+    await deliver(b, await out(a));
+    await visible(b, '#view-result');
+    const last = await out(b);
+    await deliver(a, last);
+    await visible(a, '#view-result');
+    assert.strictEqual(await leavingAsks(a), false, 'nothing to lose once the result is shown');
+    // The last message again, on the finished page: it says the check is finished.
+    await front(a);
+    await pasteAnywhere(a, last);
+    await a.page.waitForFunction(() => document.querySelector('#toast').textContent.startsWith('This check is already finished'));
+    // A page refreshed mid-check: the starter brings the reply into "I've received a check".
+    const c = await newParty(browser, 'C', glog, NEUTRAL);
+    const d = await newParty(browser, 'D', glog, NEUTRAL);
+    const invite2 = await start(c, 'example.com');
+    const reply2 = await receive(d, invite2, 'example.com');
+    await front(c);
+    await c.page.reload();
+    await c.page.waitForSelector('#lib-status.ok', { timeout: 30000 });
+    glog.dialogs.length = 0; // the browser may ask before the reload; that is the point of F9
+    await c.press('#go-receive');
+    await deliver(c, reply2);
+    await visible(c, '#in-error-box');
+    assert.strictEqual(
+      await text(c, '#in-error'),
+      'This is a reply, not an invite. If you started this check, the page that held it was closed or refreshed, so it cannot continue. Start a new check together.'
+    );
+    assert.strictEqual(await text(c, '#in-error-action'), 'Back to start');
+    await done(glog, a, b, c, d);
   });
 
   await T('wrong messages are refused in plain words: junk, own, used, later, cut off, another check, an earlier try, two at once, too long', async () => {
@@ -854,7 +1032,7 @@ async function runEngine(engine, browser) {
     }), true, 'leaving a check in progress asks first');
     // Someone else's invite arrives as a link in this tab: one sentence, one button, nothing lost.
     await addressBar(a, foreign);
-    assert.strictEqual(await text(a, '#in-error'), 'You both started a check. Only one of you should.');
+    assert.match(await text(a, '#in-error'), /^You both started a check\. (Use theirs|Keep yours): /);
     assert.strictEqual(await out(a), invite, 'the check in progress is untouched');
     await a.page.click('#in-error-box'); // not the button
     // B answers; B's reply opened in a NEW tab cannot continue A's check, and says where to take it.
@@ -1615,6 +1793,19 @@ async function runEngine(engine, browser) {
               await front(p);
               await p.press('#codes-match');
               await measure(p, `${want}, codes match`);
+              if (!size.touch) {
+                // Client simulation F8: the pointer resting on the pressed button while the colour scheme
+                // changes. Measured at once, with no wait for transitions: no colour may pass through a mix.
+                await p.page.hover('#codes-match');
+                const other = colorScheme === 'dark' ? 'light' : 'dark';
+                await p.page.emulateMedia({ colorScheme: other });
+                const now = await contrastFailures(p.page);
+                assert.deepStrictEqual(now.bad, [], `${label}, ${want}, codes match under the pointer, switched to ${other}`);
+                await p.page.emulateMedia({ colorScheme });
+                const back = await contrastFailures(p.page);
+                assert.deepStrictEqual(back.bad, [], `${label}, ${want}, codes match under the pointer, back to ${colorScheme}`);
+                total += now.measured + back.measured;
+              }
               await p.press('#codes-differ');
               await p.press('#details summary');
               await measure(p, `${want}, codes differ, Details open`);
