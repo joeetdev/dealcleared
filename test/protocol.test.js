@@ -191,7 +191,8 @@ test('tampering with equal entries never shows Same on both sides, and the check
 test('an honest run gives both sides the same check code', async () => {
   const r = await runPair({ secretA: D, secretB: 'domain:example.net' });
   const a = await r.A.checkCode();
-  assert.match(a, /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  assert.match(a, /^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/);
+  assert.strictEqual(core.CHECK_CODE_HEX, 20, 'the check code shows 80 bits');
   assert.strictEqual(a, await r.B.checkCode());
   const again = await runPair({ secretA: D, secretB: D });
   assert.notStrictEqual(await again.A.checkCode(), a, 'codes are per run');
@@ -213,6 +214,85 @@ test('a relay running two separate sessions is exposed by the check codes', asyn
   await MtoB.receive(s4.outgoing);
   assert.deepStrictEqual([r5.result, s4.result], ['same', 'same']);
   assert.notStrictEqual(await A.checkCode(), await B.checkCode());
+});
+
+test('finding R1: the check code is computed over canonical blocks only; text around a block cannot reach it', async () => {
+  const { A, B } = await pair(D, D);
+  const sent = [];
+  // Line-wrapped and spaced blocks (as chat apps do) are read; junk in front is refused by the core.
+  const wrap = (b) => '  ' + b.replace(/(.{37})/g, '$1\n ') + '\n\n';
+  const deliver = async (to, block) => {
+    sent.push(block);
+    await assert.rejects(to.receive('XYZZY' + block), expectCode('extra-text'));
+    await assert.rejects(to.receive('note: ' + wrap(block)), expectCode('extra-text'));
+    return to.receive(wrap(block));
+  };
+  const r2 = await deliver(B, await A.start());
+  const r3 = await deliver(A, r2.outgoing);
+  const r4 = await deliver(B, r3.outgoing);
+  const r5 = await deliver(A, r4.outgoing);
+  assert.deepStrictEqual([r5.result, r4.result], ['same', 'same']);
+  // Both transcripts are exactly the four canonical blocks the two sides produced.
+  assert.deepStrictEqual(A.transcript, sent);
+  assert.deepStrictEqual(B.transcript, sent);
+  for (const b of sent) assert.strictEqual(await core.encodeMessage(await core.decodeMessage(b)), b, 'canonical form');
+  assert.strictEqual(await A.checkCode(), await B.checkCode());
+  // Even a caller that bypasses check() and hands receive() a decodable variant gets the canonical form:
+  // receive() re-encodes what it decoded, so the stored entry never depends on the input text.
+  const { A: A2, B: B2 } = await pair(D, D);
+  const m1 = await A2.start();
+  await B2.receive(m1.split('|').join(' |\t'));
+  assert.deepStrictEqual(B2.transcript, [m1, B2.transcript[1]]);
+  assert.ok(!/\s/.test(B2.transcript.join('')));
+});
+
+test('finding R1: a two-session relay that adds text of its choosing to forwarded blocks still shows mismatched codes', async () => {
+  // The relay runs one session with A and one with B and forwards blocks with junk it chooses in front,
+  // which is how it ground the old 48-bit code into a match. The core refuses the junk outright; even
+  // through the friendly layer (extractBlock, as the MCP package and the page use), the junk never
+  // reaches the transcript, so no choice of junk changes either code, and the codes differ.
+  const viaRelay = (n, b) => core.extractBlock(`relay ${n}: ` + 'Q'.repeat(n) + ' ' + b);
+  const { A, B: MtoA } = await pair(D, D);
+  const { A: MtoB, B } = await pair(D, D);
+  const a1 = await A.start();
+  await assert.rejects(MtoA.receive('junk' + a1), expectCode('extra-text'));
+  const r2 = await MtoA.receive(viaRelay(1, a1));
+  const r3 = await A.receive(viaRelay(2, r2.outgoing));
+  const r4 = await MtoA.receive(viaRelay(3, r3.outgoing));
+  const r5 = await A.receive(viaRelay(4, r4.outgoing));
+  const s2 = await B.receive(viaRelay(5, await MtoB.start()));
+  const s3 = await MtoB.receive(viaRelay(6, s2.outgoing));
+  const s4 = await B.receive(viaRelay(7, s3.outgoing));
+  await MtoB.receive(viaRelay(8, s4.outgoing));
+  assert.deepStrictEqual([r5.result, s4.result], ['same', 'same']);
+  // Each side's transcript is exactly the canonical blocks of its own session with the relay.
+  assert.deepStrictEqual(A.transcript, MtoA.transcript);
+  assert.deepStrictEqual(B.transcript, MtoB.transcript);
+  for (const t of A.transcript.concat(B.transcript)) assert.ok(t.startsWith('DEALCLEARED|v1|'), 'no relay text in a transcript');
+  const codeA = await A.checkCode();
+  const codeB = await B.checkCode();
+  assert.strictEqual(codeA, await MtoA.checkCode());
+  assert.strictEqual(codeB, await MtoB.checkCode());
+  assert.notStrictEqual(codeA, codeB);
+  assert.match(codeA, /^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/);
+});
+
+test('finding R1, transport path: junk in front is refused by the core, the run carries on, and both codes match', async () => {
+  const { A, B } = await pair(D, D);
+  /** @type {any} */
+  let tp = null;
+  // A relay that first passes each block with text of its own in front, then the block line-wrapped.
+  tp = transportPair((step, text) => {
+    (step % 2 ? tp.b : tp.a).inject(`Relay ${step}: ` + text);
+    return text.replace(/(.{50})/g, '$1\n');
+  });
+  const [ra, rb] = await Promise.all([runOverTransport(A, tp.a), runOverTransport(B, tp.b)]);
+  assert.deepStrictEqual([ra, rb], ['same', 'same']);
+  assert.deepStrictEqual([tp.errors.a.length, tp.errors.b.length], [2, 2]);
+  for (const m of tp.errors.a.concat(tp.errors.b)) assert.match(m, /other text in front of the block/);
+  assert.deepStrictEqual(A.transcript, B.transcript);
+  assert.ok(!/\s|Relay/.test(A.transcript.join('')));
+  assert.strictEqual(await A.checkCode(), await B.checkCode());
 });
 
 test('if both sides choose "I start", the clash is reported clearly', async () => {
@@ -283,11 +363,17 @@ test('block sizes do not depend on the length of the secret', async () => {
   for (const b of long.blocks) assert.ok(!b.includes('aaaa'), 'no plaintext in blocks');
 });
 
-test('chat-app prefixes are ignored, several blocks are refused, and mistakes get plain messages (walkthrough)', async () => {
+test('chat-app prefixes are stripped before the core and refused by it, several blocks are refused, and mistakes get plain messages (walkthrough)', async () => {
   const { A, B } = await pair();
   const m1 = await A.start();
-  // "Alex: " or a time in front, as chat apps add when copying, is ignored.
-  const r2 = await B.receive('Alex, 10:42: ' + m1);
+  // "Alex: " or a time in front, as chat apps add when copying: the core refuses it in plain words
+  // and nothing changes (finding R1); the friendly layer in front of the core strips it.
+  await assert.rejects(B.receive('Alex, 10:42: ' + m1), (e) => e.code === 'extra-text' && /in front of the block/.test(e.message));
+  assert.deepStrictEqual([B.state, B.transcript.length], ['new', 0]);
+  assert.strictEqual(core.extractBlock('Alex, 10:42: ' + m1), m1);
+  assert.throws(() => core.extractBlock('Alex: hello'), expectCode('not-dealcleared'));
+  assert.throws(() => core.extractBlock(m1 + '\n' + m1), expectCode('several'));
+  const r2 = await B.receive(core.extractBlock('Alex, 10:42: ' + m1));
   assert.ok(r2.outgoing);
   // Two blocks pasted at once are refused, not guessed at.
   await assert.rejects(A.receive(r2.outgoing + '\n' + m1), expectCode('several'));
