@@ -51,6 +51,7 @@ const jsQR = require('jsqr');
 const core = require('../../src/core.js');
 const { encodeQr } = require('../../src/qr.js');
 const { themis } = require('../helpers.js');
+const { McpClient } = require('../mcp-client.js');
 
 const ROOT = path.resolve(__dirname, '../..');
 const NEUTRAL = 'dealcleared-match.html';
@@ -62,7 +63,7 @@ const explicit = process.env.DCM_BROWSERS ? process.env.DCM_BROWSERS.split(',').
 const ENGINES = explicit || ['chromium', 'firefox', 'webkit'];
 
 /** Tests per engine; the run fails unless exactly this many ran and passed in every engine used. */
-const EXPECTED_PER_ENGINE = 30;
+const EXPECTED_PER_ENGINE = 32;
 
 /**
  * The two sizes every sending and receiving route is played at. The phone is 390px wide with touch
@@ -242,7 +243,7 @@ async function check(a, b, { domainA, domainB, route = null, openInvite = null }
   await visible(a, '#view-result');
   assert.strictEqual(await stepShown(a), 'Step 4 of 4: done');
   const codes = [await text(a, '#check-code'), await text(b, '#check-code')];
-  assert.match(codes[0], /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  assert.match(codes[0], /^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/, 'an 80-bit check code in five groups');
   assert.strictEqual(codes[0], codes[1], 'both sides must show the same check code');
   return [await text(a, '#result-value'), await text(b, '#result-value'), b];
 }
@@ -1099,7 +1100,7 @@ async function runEngine(engine, browser) {
           // Not allowed yet: the page says so in plain words, names the other route, and opens nothing.
           await b.press('#in-scan');
           await b.page.waitForFunction(() => document.querySelector('#toast').textContent !== '');
-          assert.strictEqual(await text(b, '#toast'), 'The camera was not allowed. Allow it, or use "QR code from a photo" instead.');
+          assert.strictEqual(await text(b, '#toast'), 'The camera was not allowed here. Use "QR code from a photo" instead, or allow the camera for this page in your browser and try again.');
           assert.strictEqual(await b.page.locator('video').count(), 0);
           assert.strictEqual(await b.page.isVisible('#scan-box'), false);
           assert.strictEqual(await b.page.getAttribute('#in-scan', 'aria-expanded'), 'false');
@@ -1165,6 +1166,115 @@ async function runEngine(engine, browser) {
       await done(l, a, b);
     });
   }
+
+  /* --------------------------------------- the page and the local MCP server */
+
+  await T('the page and the local MCP server complete a check together, each way round, with matching check codes', async () => {
+    const l = newLog();
+    const M = new McpClient();
+    try {
+      await M.init();
+      // The page starts; the server responds to the page's whole invite (its fingerprint is inside).
+      const a = await newParty(browser, 'A', l, NEUTRAL);
+      const invite = await start(a, 'https://www.example.com/');
+      const ref = (await core.parseChatMessage(invite)).dealRef;
+      const pm = await M.ok('prepare', { deal_ref: ref, entry: 'example.com' });
+      const s2 = await M.ok('respond', { deal_ref: ref, block: invite });
+      await deliver(a, s2.send_this_message);
+      await heading(a, 'Send this back');
+      const s4 = await M.ok('take_block', { deal_ref: ref, block: await out(a) });
+      assert.ok(s4.finished);
+      await deliver(a, s4.send_this_message);
+      await visible(a, '#view-result');
+      const ra = await M.ok('result', { deal_ref: ref });
+      assert.deepStrictEqual([await text(a, '#result-value'), ra.result], ['Same', 'Same']);
+      assert.strictEqual(await text(a, '#check-code'), ra.check_code);
+      const pageFp = /** @type {{dealRef: string, commitment: string}} */ ((await core.parseChatMessage(invite)).commitment);
+      assert.strictEqual(ra.their_fingerprint, core.formatCommitment(ref, pageFp.commitment));
+      assert.ok(s2.send_this_message.includes(pm.sealed_fingerprint));
+      // The server starts with no fingerprint from the page; the page's fingerprint comes in its reply.
+      const b = await newParty(browser, 'B', l, NEUTRAL);
+      const ref2 = core.generateDealRef();
+      await M.ok('prepare', { deal_ref: ref2, entry: 'example.org' });
+      const s1 = await M.ok('start', { deal_ref: ref2 });
+      const reply = await receive(b, s1.send_this_message, 'example.com');
+      const s3 = await M.ok('take_block', { deal_ref: ref2, block: reply });
+      await deliver(b, s3.send_this_message);
+      await visible(b, '#view-result');
+      await heading(b, 'Send this last message');
+      const s5 = await M.ok('take_block', { deal_ref: ref2, block: await out(b) });
+      assert.ok(s5.finished);
+      const rb = await M.ok('result', { deal_ref: ref2 });
+      assert.deepStrictEqual([await text(b, '#result-value'), rb.result], ['Different', 'Different']);
+      assert.strictEqual(await text(b, '#check-code'), rb.check_code);
+      assert.notStrictEqual(ra.check_code, rb.check_code);
+      await done(l, a, b);
+    } finally {
+      await M.close();
+    }
+    assert.deepStrictEqual(M.trapHits(), [], 'the MCP server used the network');
+  });
+
+  /* ------------------------------------------- the camera under a site's policy */
+
+  // dealcleared.com/match is served with "Permissions-Policy: camera=()". Only Chromium applies that
+  // header; the test name says what each engine shows.
+  const policyTest = {
+    chromium: 'served with camera=(), the camera is refused in plain words that name the photo route; with camera=(self) it opens',
+    firefox: 'Firefox does not apply the Permissions-Policy header: served with camera=() or camera=(self), the camera opens',
+    webkit: 'this WebKit build does not apply the Permissions-Policy header: served with camera=() or camera=(self), the camera opens',
+  }[engine];
+  await T(`the hosted page and the camera: ${policyTest}`, async () => {
+    const body = fs.readFileSync(path.join(ROOT, NEUTRAL));
+    const HOSTED = 'https://dealcleared.com/match';
+    for (const policy of ['camera=()', 'camera=(self)']) {
+      let cam = null;
+      if (engine === 'chromium') cam = await playwright.chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+      else if (engine === 'firefox') cam = await playwright.firefox.launch({ firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true } });
+      const br = cam || browser;
+      const context = await br.newContext();
+      try {
+        if (engine !== 'firefox') await context.grantPermissions(['camera'], { origin: 'https://dealcleared.com' });
+        const requests = [];
+        const errors = [];
+        await context.route('**/*', (r) => {
+          if (r.request().url() === HOSTED) {
+            return r.fulfill({ status: 200, body, headers: { 'content-type': 'text/html; charset=utf-8', 'permissions-policy': `${policy}, microphone=(), geolocation=()` } });
+          }
+          return r.abort();
+        });
+        const page = await context.newPage();
+        page.on('request', (r) => {
+          if (r.url() !== HOSTED) requests.push(r.url());
+        });
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(HOSTED);
+        await page.waitForSelector('#lib-status.ok', { timeout: 30000 });
+        await page.click('#go-receive');
+        await page.click('#in-scan');
+        await page.waitForFunction(() => document.querySelector('#toast').textContent !== '' || document.querySelector('video'));
+        if (engine === 'chromium' && policy === 'camera=()') {
+          assert.strictEqual(
+            await page.textContent('#toast'),
+            'This copy of the page cannot use the camera. Use "QR code from a photo" instead: a photo or screenshot of their code works.'
+          );
+          assert.strictEqual(await page.locator('video').count(), 0);
+          assert.strictEqual(await page.isVisible('#scan-box'), false);
+          assert.strictEqual(await page.getAttribute('#in-scan', 'aria-expanded'), 'false');
+          assert.strictEqual(await page.isVisible('label[for="in-photo"]'), true, 'the photo route is on screen');
+        } else {
+          assert.strictEqual(await page.locator('video').count(), 1, `${policy}: the camera opens`);
+          await page.click('#scan-stop');
+          assert.strictEqual(await page.locator('video').count(), 0);
+        }
+        assert.deepStrictEqual(requests, [], 'no request beyond the page itself');
+        assert.deepStrictEqual(errors, []);
+      } finally {
+        await context.close();
+        if (cam) await cam.close();
+      }
+    }
+  });
 
   /* ------------------------------------------------------- the rest */
 

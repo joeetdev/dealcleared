@@ -859,22 +859,28 @@ function start(doc, win) {
     $('in-scan').textContent = 'Scan a QR code';
   }
 
+  const CAMERA_OFF_HERE = 'This copy of the page cannot use the camera. Use "QR code from a photo" instead: a photo or screenshot of their code works.';
+  const CAMERA_REFUSED = 'The camera was not allowed here. Use "QR code from a photo" instead, or allow the camera for this page in your browser and try again.';
+  const CAMERA_UNAVAILABLE = 'No camera could be opened here. Use "QR code from a photo" instead: a photo or screenshot of their code works.';
   async function startScan() {
     if (scan) return stopScan();
     const media = win.navigator.mediaDevices;
     if (!media || typeof media.getUserMedia !== 'function') {
-      return toast('This browser cannot open the camera here. Use "QR code from a photo" instead.');
+      return toast(CAMERA_UNAVAILABLE);
+    }
+    // A site can switch the camera off for a page with its Permissions-Policy header. The browser then
+    // refuses at once, with no question to the person, so "allow it" would be wrong advice. Where the
+    // browser can say so in advance (Chromium), say it plainly and point to the photo route.
+    const policy = /** @type {any} */ (doc).permissionsPolicy || /** @type {any} */ (doc).featurePolicy;
+    if (policy && typeof policy.allowsFeature === 'function' && !policy.allowsFeature('camera')) {
+      return toast(CAMERA_OFF_HERE);
     }
     /** @type {MediaStream} */
     let stream;
     try {
       stream = await media.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
     } catch (e) {
-      return toast(
-        e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')
-          ? 'The camera was not allowed. Allow it, or use "QR code from a photo" instead.'
-          : 'No camera could be opened. Use "QR code from a photo" instead.'
-      );
+      return toast(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? CAMERA_REFUSED : CAMERA_UNAVAILABLE);
     }
     if (!open('view-paste') || scan) {
       for (const t of stream.getTracks()) t.stop();

@@ -107,7 +107,7 @@ code { background: var(--code-bg); color: var(--text); padding: 1px 6px; border-
 .result.different { color: var(--bad); background: var(--bad-bg); }
 .codebox { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); text-align: center; }
 .codebox p { margin: 0; }
-.code strong { display: inline-block; margin: 8px 0 2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.7rem; letter-spacing: 0.08em; color: var(--ink); white-space: nowrap; }
+.code strong { display: inline-block; margin: 8px 0 2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: min(1.7rem, 5.2vw); letter-spacing: 0.04em; color: var(--ink); white-space: nowrap; }
 .ok-text { color: var(--accent-ink); font-weight: 700; margin-top: 10px !important; }
 details summary { cursor: pointer; font-weight: 600; color: var(--ink); min-height: 32px; }
 .details-body { font-size: 0.95rem; }
